@@ -1,6 +1,7 @@
 /** Iniciar servidor/launcher no Linux (ver electron/launch.ts). */
 import path from "path";
-import { argsTerminal, encontrarTerminal, comandoIniciarLinux, ambienteSemAppImage } from "../electron/launch";
+import { spawn } from "child_process";
+import { argsTerminal, encontrarTerminal, comandoIniciarLinux, ambienteSemAppImage, aguardarTerminal } from "../electron/launch";
 
 let ok = 0,
   fail = 0;
@@ -69,5 +70,24 @@ check(
 check("fora do AppImage não mexe", ambienteSemAppImage({ LD_LIBRARY_PATH: "/tmp/.mount_X/usr/lib" }), { LD_LIBRARY_PATH: "/tmp/.mount_X/usr/lib" });
 check("variável que esvazia some", ambienteSemAppImage({ APPDIR: "/tmp/.mount_X", LD_LIBRARY_PATH: "/tmp/.mount_X/usr/lib" }), {});
 
-console.log(`\n${ok} ok, ${fail} falhas\n`);
-process.exit(fail ? 1 : 0);
+/** Resultado de aguardarTerminal num processo de verdade. */
+async function resultado(args: string[], ms: number): Promise<string> {
+  const filho = spawn(args[0], args.slice(1), { stdio: "ignore", detached: true });
+  try {
+    await aguardarTerminal(filho, path.basename(args[0]), ms);
+    return "ok";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+(async () => {
+  console.log("\nterminal que abre e morre não conta como sucesso");
+  check("saiu com erro logo", await resultado(["/bin/sh", "-c", "exit 3"], 1500), "Couldn't open the terminal (sh exited with code 3).");
+  check("cliente que sai com 0 (gnome-terminal entrega pro servidor)", await resultado(["/bin/sh", "-c", "exit 0"], 1500), "ok");
+  check("continua aberto passado o prazo", await resultado(["/bin/sleep", "3"], 300), "ok");
+  check("binário que não existe", (await resultado(["/nonexistent/term"], 300)).includes("ENOENT"), true);
+
+  console.log(`\n${ok} ok, ${fail} falhas\n`);
+  process.exit(fail ? 1 : 0);
+})();

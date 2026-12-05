@@ -12,7 +12,7 @@
  */
 import fs from "fs";
 import path from "path";
-import { execFile, spawn } from "child_process";
+import { execFile, spawn, ChildProcess } from "child_process";
 
 export interface ComandoIniciar {
   file: string;
@@ -156,6 +156,38 @@ function noPathDoSistema(nome: string): string | null {
   return null;
 }
 
+/**
+ * O "spawn" só diz que o exec deu certo. Um terminal que não aceita os
+ * argumentos, ou que não acha o display, abre e morre na hora — e o usuário
+ * veria "Iniciando o servidor..." sem janela nenhuma. Então espera um pouco:
+ * sair com código diferente de 0 nesse tempo é falha. Sair com 0 é normal
+ * (o gnome-terminal entrega a janela pro servidor dele e o cliente sai).
+ */
+export function aguardarTerminal(filho: ChildProcess, nome: string, ms = 1500): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let iniciou = false;
+    let terminou = false;
+    const fim = (erro?: Error) => {
+      if (terminou) return;
+      terminou = true;
+      clearTimeout(prazo);
+      filho.unref();
+      if (erro) reject(erro);
+      else resolve();
+    };
+    const prazo = setTimeout(() => fim(), ms);
+    filho.once("spawn", () => {
+      iniciou = true;
+    });
+    filho.once("error", (err) => fim(err));
+    filho.once("exit", (codigo) => {
+      if (!iniciou) return; // o "error" já cuida
+      if (codigo !== 0 && codigo !== null) fim(new Error(`Couldn't open the terminal (${nome} exited with code ${codigo}).`));
+      else fim();
+    });
+  });
+}
+
 /** ehConsole: o exe precisa de uma janela de console (o servidor). Só faz diferença no Linux. */
 export function iniciarExecutavel(exe: string, ehConsole = false): Promise<{ semTerminal: boolean }> {
   if (process.platform === "linux") {
@@ -167,6 +199,11 @@ export function iniciarExecutavel(exe: string, ehConsole = false): Promise<{ sem
         stdio: "ignore",
         env: ambienteSemAppImage(process.env)
       });
+      if (cmd.file !== exe) {
+        // Abriu num terminal: confere se ele não morreu logo em seguida.
+        aguardarTerminal(filho, path.basename(cmd.file)).then(() => resolve({ semTerminal: false }), reject);
+        return;
+      }
       filho.once("error", reject);
       filho.once("spawn", () => {
         filho.unref();
