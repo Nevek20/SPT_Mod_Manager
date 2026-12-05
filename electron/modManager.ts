@@ -2700,6 +2700,28 @@ function findMergeRoot(dir: string, depth = 0): string | null {
 
 /** Exportado só para teste: a regra acima é sutil e vale travar por escrito. */
 export const _findMergeRoot = findMergeRoot;
+/**
+ * Espera o stream drenar OU dar erro — sem a segunda saída, um disco cheio no
+ * meio do download deixaria a promessa pendurada pra sempre. Quem sai primeiro
+ * tira o ouvinte do outro: antes o de "error" ficava pendurado a cada espera, e
+ * num mod grande passava de 10 e o Node avisava MaxListenersExceededWarning.
+ */
+function esperarDrenar(stream: NodeJS.WritableStream): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const aoDrenar = () => {
+      stream.removeListener("error", aoErro);
+      resolve();
+    };
+    const aoErro = (err: Error) => {
+      stream.removeListener("drain", aoDrenar);
+      reject(err);
+    };
+    stream.once("drain", aoDrenar);
+    stream.once("error", aoErro);
+  });
+}
+export const _esperarDrenar = esperarDrenar;
+
 
 /**
  * Confere, arquivo por arquivo, que tudo que existia em src também existe em dest
@@ -5239,12 +5261,7 @@ export function criarTarefaDeDownload(
         if (!value) continue;
         if (erroDeEscrita) throw erroDeEscrita;
         if (!fileHandle.write(Buffer.from(value))) {
-          // Espera drenar OU o erro chegar: sem a segunda saída, um disco cheio
-          // no meio do download deixaria a promessa pendurada pra sempre.
-          await new Promise<void>((resolve, reject) => {
-            fileHandle.once("drain", () => resolve());
-            fileHandle.once("error", (err: Error) => reject(err));
-          });
+          await esperarDrenar(fileHandle);
         }
         recebido += value.byteLength;
         onProgress(recebido, total);
