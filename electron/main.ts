@@ -844,11 +844,14 @@ function alvoValido(alvo: unknown): alvo is "server" | "launcher" {
 
 ipcMain.handle("get-launch-targets", () => {
   const sptPath = store.get("sptPath");
-  if (!sptPath) return { server: false, launcher: false };
+  // Os nomes vão junto pra dica dos botões: SPT.Server.exe no Windows, SPT.Server.Linux no Linux.
+  const nomes = { serverExe: candidatosExecutavel("server")[0], launcherExe: candidatosExecutavel("launcher")[0] };
+  if (!sptPath) return { server: false, launcher: false, ...nomes };
   const serverRoot = getServerRoot()!;
   return {
     server: findSptExecutable(sptPath, serverRoot, "server") !== null,
-    launcher: findSptExecutable(sptPath, serverRoot, "launcher") !== null
+    launcher: findSptExecutable(sptPath, serverRoot, "launcher") !== null,
+    ...nomes
   };
 });
 
@@ -877,7 +880,10 @@ ipcMain.handle("launch-spt", async (_event, alvo: unknown) => {
     }
     return { success: true, message: alvo === "server" ? "Starting the SPT server..." : "Starting the SPT launcher..." };
   } catch (err) {
-    return { success: false, message: `Couldn't start ${path.basename(exe)}: ${err instanceof Error ? err.message : String(err)}` };
+    const msg = err instanceof Error ? err.message : String(err);
+    // A do terminal já é completa (e tem tradução própria); as outras ganham o nome do exe.
+    if (msg.startsWith("Couldn't open the terminal")) return { success: false, message: msg };
+    return { success: false, message: `Couldn't start ${path.basename(exe)}: ${msg}` };
   }
 });
 
