@@ -1933,6 +1933,49 @@ export async function installModFromArchive(
  * maioria) clientRoot e serverRoot são a mesma pasta, então isso não muda nada na prática.
  */
 /**
+ * No Linux "bepinex/Plugins" e "BepInEx/plugins" são pastas diferentes. Um mod
+ * empacotado com outra caixa criaria uma pasta paralela que o jogo nunca lê (e o
+ * servidor, no caso de "User/Mods"). Aqui as pastas que a SPT conhece ganham o
+ * nome canônico antes da mesclagem. Só esses níveis: o que fica dentro da pasta
+ * do mod é do autor e não é tocado. No Windows a caixa não importa e nada muda.
+ */
+const CAIXA_CANONICA: Record<string, Record<string, string>> = {
+  "": { bepinex: "BepInEx", user: "user" },
+  BepInEx: { plugins: "plugins", patchers: "patchers", config: "config" },
+  user: { mods: "mods" }
+};
+
+export function _normalizarCaixaDasPastas(mergeRoot: string, plataforma: NodeJS.Platform = process.platform): void {
+  if (plataforma !== "linux") return;
+  for (const [nivel, nomes] of Object.entries(CAIXA_CANONICA)) {
+    const pasta = path.join(mergeRoot, nivel);
+    if (!fs.existsSync(pasta)) continue;
+    for (const entrada of fs.readdirSync(pasta, { withFileTypes: true })) {
+      const canonico = nomes[entrada.name.toLowerCase()];
+      if (!entrada.isDirectory() || !canonico || entrada.name === canonico) continue;
+      const origem = path.join(pasta, entrada.name);
+      const destino = path.join(pasta, canonico);
+      if (fs.existsSync(destino)) {
+        fundirSemSobrescrever(origem, destino);
+        fs.rmSync(origem, { recursive: true, force: true });
+      } else {
+        fs.renameSync(origem, destino);
+      }
+    }
+  }
+}
+
+/** Move o conteúdo de origem pra dentro de destino; num conflito, o que já está no destino fica. */
+function fundirSemSobrescrever(origem: string, destino: string): void {
+  for (const entrada of fs.readdirSync(origem, { withFileTypes: true })) {
+    const de = path.join(origem, entrada.name);
+    const para = path.join(destino, entrada.name);
+    if (!fs.existsSync(para)) fs.renameSync(de, para);
+    else if (entrada.isDirectory() && fs.statSync(para).isDirectory()) fundirSemSobrescrever(de, para);
+  }
+}
+
+/**
  * Alguns mods empacotam a parte de servidor dentro de uma pasta-embrulho (quase sempre
  * chamada "SPT"), lado a lado com o BepInEx solto na raiz:
  *
@@ -1989,6 +2032,7 @@ function performMerge(
   forgeInfo?: ForgeInstallInfo
 ): InstallResult {
   flattenWrapperDirs(mergeRoot);
+  _normalizarCaixaDasPastas(mergeRoot);
   const mergeEntries = fs.readdirSync(mergeRoot, { withFileTypes: true });
   const hasUserFolder = mergeEntries.some((e) => e.isDirectory() && e.name.toLowerCase() === "user");
   const hasBepInExFolder = mergeEntries.some((e) => e.isDirectory() && e.name.toLowerCase() === "bepinex");
