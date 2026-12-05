@@ -84,10 +84,11 @@ export function detectSptVersion(sptPath: string): string | undefined {
 // SPT 4.0+ que não expõem mais esse campo, retorna undefined de propósito —
 // melhor pedir pro usuário informar do que mandar algo errado pro Forge.
 // O SPT.Server.Linux é um host nativo (ELF) sem versão nenhuma; quem carrega o
-// ProductVersion no Linux é a dll .NET ao lado dele, que também é um PE.
-const SERVER_VERSION_FILES = ["SPT.Server.exe", "Aki.Server.exe", "SPT.Server.Linux.dll", "SPT.Server.dll"];
+// ProductVersion no Linux é a dll .NET ao lado dele, que também é um PE. Só no
+// Linux: no Windows a versão continua saindo só do .exe, como sempre.
+const SERVER_VERSION_DLL_LINUX = "SPT.Server.Linux.dll";
 
-export function detectSptSemver(sptPath: string, serverRoot?: string): string | undefined {
+export function detectSptSemver(sptPath: string, serverRoot?: string, plataforma: NodeJS.Platform = process.platform): string | undefined {
   const core = findCoreJson(sptPath);
   if (typeof core?.sptVersion === "string") return core.sptVersion;
   if (typeof core?.akiVersion === "string") return core.akiVersion;
@@ -101,7 +102,8 @@ export function detectSptSemver(sptPath: string, serverRoot?: string): string | 
   // instalação dividida — que é justamente o layout padrão do 4.1.
   for (const root of [serverRoot, sptPath]) {
     if (!root) continue;
-    for (const exe of SERVER_VERSION_FILES) {
+    const arquivos = plataforma === "linux" ? [...SERVER_EXE_CANDIDATES, SERVER_VERSION_DLL_LINUX] : SERVER_EXE_CANDIDATES;
+    for (const exe of arquivos) {
       const version = readExeProductVersion(path.join(root, exe));
       if (version) return version;
     }

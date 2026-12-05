@@ -81,10 +81,18 @@ tk("lx/SPT_Runtime/SPT.Server.Linux.dll", pe(V));
 mk("ref/SPT_Runtime/user");
 tk("ref/SPT_Runtime/SPT.Server.exe", pe(V));
 const lx = path.join(B, "lx");
-const daDll = detectSptSemver(lx, path.join(lx, "SPT_Runtime"));
+const daDll = detectSptSemver(lx, path.join(lx, "SPT_Runtime"), "linux");
 const doExe = detectSptSemver(path.join(B, "ref"), path.join(B, "ref/SPT_Runtime"));
 check("achou a versão", daDll !== undefined, true);
 check("igual à lida do .exe", daDll, doExe);
+
+
+console.log("\nwindows continua lendo só o .exe");
+mk("sodll/SPT_Runtime/user");
+tk("sodll/SPT_Runtime/SPT.Server.Linux.dll", pe(V));
+tk("sodll/SPT_Runtime/SPT.Server.dll", pe(V));
+const sodll = path.join(B, "sodll");
+check("windows ignora as dll", detectSptSemver(sodll, path.join(sodll, "SPT_Runtime"), "win32"), undefined);
 
 console.log(`\n${ok} ok, ${fail} falhas\n`);
 fs.rmSync(B, { recursive: true, force: true });
