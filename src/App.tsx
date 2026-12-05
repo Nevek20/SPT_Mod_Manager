@@ -739,7 +739,12 @@ export default function App() {
   const [fikaFilter, setFikaFilter] = useState<FikaFilter>("all");
   const [fikaById, setFikaById] = useState<Record<string, boolean | null>>({});
   const [fikaLoading, setFikaLoading] = useState(false);
-  const [launchTargets, setLaunchTargets] = useState<{ server: boolean; launcher: boolean }>({ server: false, launcher: false });
+  const [launchTargets, setLaunchTargets] = useState<{ server: boolean; launcher: boolean; serverExe: string; launcherExe: string }>({
+    server: false,
+    launcher: false,
+    serverExe: "SPT.Server.exe",
+    launcherExe: "SPT.Launcher.exe"
+  });
   const [refreshing, setRefreshing] = useState(false);
   // "Vincular à página do mod" (pedido do raydenx).
   const [perfis, setPerfis] = useState<{ active: string; profiles: ModProfileSummary[] } | null>(null);
@@ -2779,14 +2784,22 @@ export default function App() {
               <button
                 onClick={() => void handleLaunch("server")}
                 disabled={!launchTargets.server}
-                title={launchTargets.server ? t("header.startServerTitle") : t("header.exeMissing", { exe: "SPT.Server.exe" })}
+                title={
+                  launchTargets.server
+                    ? t("header.startServerTitle", { exe: launchTargets.serverExe })
+                    : t("header.exeMissing", { exe: launchTargets.serverExe })
+                }
               >
                 ▶ {t("header.startServer")}
               </button>
               <button
                 onClick={() => void handleLaunch("launcher")}
                 disabled={!launchTargets.launcher}
-                title={launchTargets.launcher ? t("header.startLauncherTitle") : t("header.exeMissing", { exe: "SPT.Launcher.exe" })}
+                title={
+                  launchTargets.launcher
+                    ? t("header.startLauncherTitle", { exe: launchTargets.launcherExe })
+                    : t("header.exeMissing", { exe: launchTargets.launcherExe })
+                }
               >
                 ▶ {t("header.startLauncher")}
               </button>

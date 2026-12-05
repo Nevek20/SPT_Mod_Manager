@@ -83,7 +83,12 @@ export function detectSptVersion(sptPath: string): string | undefined {
 // (ex: "3.11.5") e não entenderia "Tarkov 0.16.9.40087". Em instalações
 // SPT 4.0+ que não expõem mais esse campo, retorna undefined de propósito —
 // melhor pedir pro usuário informar do que mandar algo errado pro Forge.
-export function detectSptSemver(sptPath: string, serverRoot?: string): string | undefined {
+// O SPT.Server.Linux é um host nativo (ELF) sem versão nenhuma; quem carrega o
+// ProductVersion no Linux é a dll .NET ao lado dele, que também é um PE. Só no
+// Linux: no Windows a versão continua saindo só do .exe, como sempre.
+const SERVER_VERSION_DLL_LINUX = "SPT.Server.Linux.dll";
+
+export function detectSptSemver(sptPath: string, serverRoot?: string, plataforma: NodeJS.Platform = process.platform): string | undefined {
   const core = findCoreJson(sptPath);
   if (typeof core?.sptVersion === "string") return core.sptVersion;
   if (typeof core?.akiVersion === "string") return core.akiVersion;
@@ -97,7 +102,8 @@ export function detectSptSemver(sptPath: string, serverRoot?: string): string | 
   // instalação dividida — que é justamente o layout padrão do 4.1.
   for (const root of [serverRoot, sptPath]) {
     if (!root) continue;
-    for (const exe of SERVER_EXE_CANDIDATES) {
+    const arquivos = plataforma === "linux" ? [...SERVER_EXE_CANDIDATES, SERVER_VERSION_DLL_LINUX] : SERVER_EXE_CANDIDATES;
+    for (const exe of arquivos) {
       const version = readExeProductVersion(path.join(root, exe));
       if (version) return version;
     }
@@ -216,8 +222,62 @@ export function detectArchiveFormat(archivePath: string): ArchiveFormat | "html"
 // evita chegar perto do teto por causa de overhead interno.
 const LARGE_ARCHIVE_THRESHOLD_BYTES = 1_500_000_000;
 
+/**
+ * No Linux o 7za do pacote 7zip-bin chega sem permissão de execução (o pacote
+ * perde o bit no npm). Em dev um chmod resolve; dentro do AppImage o sistema de
+ * arquivos é só leitura, e quem garante o bit é o scripts/afterPack.cjs na hora
+ * de empacotar. Se mesmo assim não der, serve o 7-Zip do sistema.
+ */
+export interface Deps7z {
+  executavel(p: string): boolean;
+  tornarExecutavel(p: string): boolean;
+  noPath(nome: string): string | null;
+}
+
+export function escolherBinario7z(bundled: string, plataforma: NodeJS.Platform, deps: Deps7z): string | null {
+  if (plataforma !== "linux") return bundled;
+  if (deps.executavel(bundled)) return bundled;
+  if (deps.tornarExecutavel(bundled) && deps.executavel(bundled)) return bundled;
+  return deps.noPath("7za") ?? deps.noPath("7z") ?? deps.noPath("7zz") ?? null;
+}
+
+const deps7zDoSistema: Deps7z = {
+  executavel(p) {
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  tornarExecutavel(p) {
+    try {
+      fs.chmodSync(p, 0o755);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  noPath(nome) {
+    for (const pasta of (process.env.PATH ?? "").split(":")) {
+      if (!pasta) continue;
+      const candidato = path.join(pasta, nome);
+      try {
+        fs.accessSync(candidato, fs.constants.X_OK);
+        return candidato;
+      } catch {
+        // não está nesta pasta
+      }
+    }
+    return null;
+  }
+};
+
+/** Lança com a mensagem de 7-Zip faltando quando não há binário que rode. */
 function sevenZipBinary(): string {
-  return resolveUnpackedBinaryPath(path7za);
+  const bin = escolherBinario7z(resolveUnpackedBinaryPath(path7za), process.platform, deps7zDoSistema);
+  if (!bin) throw new Error(mensagem7zFaltando());
+  return bin;
 }
 
 /** O 7za.exe está onde deveria? Falta quando o app roda de dentro de um .zip/.rar sem extrair. */
@@ -232,6 +292,13 @@ export function sevenZipAvailable(): boolean {
 export const SEVEN_ZIP_MISSING_MESSAGE =
   "The bundled 7-Zip helper (7za.exe) is missing. This happens when the app is run from inside a .zip/.rar without extracting it first, or when an antivirus quarantined the file. Extract the whole SPT Mod Manager folder (or use the installer) and try again.";
 
+const SEVEN_ZIP_MISSING_MESSAGE_LINUX =
+  "The bundled 7-Zip helper (7za) can't be run, and no 7-Zip was found on the system. Install 7zip (or p7zip) from your distribution's packages and try again.";
+
+export function mensagem7zFaltando(plataforma: NodeJS.Platform = process.platform): string {
+  return plataforma === "linux" ? SEVEN_ZIP_MISSING_MESSAGE_LINUX : SEVEN_ZIP_MISSING_MESSAGE;
+}
+
 /**
  * "spawn ...\7za.exe ENOENT" não diz nada pra ninguém. Era o relato de quem
  * abriu o app direto de dentro do .rar: o WinRAR extrai só o .exe pra uma pasta
@@ -239,8 +306,9 @@ export const SEVEN_ZIP_MISSING_MESSAGE =
  */
 function explainSevenZipError(err: Error): Error {
   const msg = err?.message ?? String(err);
-  if (/ENOENT/.test(msg) && /7za/i.test(msg)) return new Error(SEVEN_ZIP_MISSING_MESSAGE);
-  if (!sevenZipAvailable()) return new Error(SEVEN_ZIP_MISSING_MESSAGE);
+  if (/ENOENT/.test(msg) && /7za/i.test(msg)) return new Error(mensagem7zFaltando());
+  if (process.platform === "linux" && /EACCES/.test(msg) && /7z/i.test(msg)) return new Error(mensagem7zFaltando());
+  if (!sevenZipAvailable()) return new Error(mensagem7zFaltando());
   return err;
 }
 
@@ -288,7 +356,7 @@ async function extractArchive(archivePath: string, destDir: string): Promise<voi
         return;
       } catch (err7) {
         const m = err7 instanceof Error ? err7.message : String(err7);
-        if (m === SEVEN_ZIP_MISSING_MESSAGE || m.startsWith("File rejected for security reasons")) throw err7;
+        if (m === mensagem7zFaltando() || m.startsWith("File rejected for security reasons")) throw err7;
         throw new Error(`${DAMAGED_ARCHIVE_MESSAGE} (${errAdm instanceof Error ? errAdm.message : String(errAdm)})`);
       }
     }
@@ -299,7 +367,7 @@ async function extractArchive(archivePath: string, destDir: string): Promise<voi
       return await extractWithSevenZip(archivePath, destDir);
     } catch (err) {
       const m = err instanceof Error ? err.message : String(err);
-      if (m === SEVEN_ZIP_MISSING_MESSAGE) throw err;
+      if (m === mensagem7zFaltando()) throw err;
       throw new Error(`${DAMAGED_ARCHIVE_MESSAGE} (${m})`);
     }
   }
@@ -934,6 +1002,11 @@ export function resolveModPath(
   return path.join(dir, mod.id);
 }
 const SERVER_EXE_CANDIDATES = ["SPT.Server.exe", "Aki.Server.exe"];
+// Build Linux do SPT (SPT Installer oficial): mesmos lugares, outro nome. O
+// instalador põe os .exe ao lado, mas no Linux eles não rodam, então nunca
+// servem de plano B pra iniciar — só pra achar a raiz do servidor.
+const SERVER_EXE_LINUX = ["SPT.Server.Linux"];
+const LAUNCHER_EXE_LINUX = ["SPT.Launcher.Linux"];
 const CLIENT_EXE_CANDIDATES = ["EscapeFromTarkov.exe"];
 
 function hasClientMarkers(dir: string): boolean {
@@ -943,6 +1016,12 @@ function hasClientMarkers(dir: string): boolean {
 /** Prova FORTE de raiz do servidor: o executável dele. */
 const LAUNCHER_EXE_CANDIDATES = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
 
+/** Nomes do executável que dá pra iniciar nesta plataforma. */
+export function candidatosExecutavel(alvo: "server" | "launcher", plataforma: NodeJS.Platform = process.platform): string[] {
+  if (plataforma === "linux") return alvo === "server" ? SERVER_EXE_LINUX : LAUNCHER_EXE_LINUX;
+  return alvo === "server" ? SERVER_EXE_CANDIDATES : LAUNCHER_EXE_CANDIDATES;
+}
+
 /**
  * Onde está o executável do servidor ou do launcher desta instância.
  *
@@ -950,8 +1029,13 @@ const LAUNCHER_EXE_CANDIDATES = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
  * conforme a versão e o jeito de instalar: raiz do jogo, raiz do servidor ou uma
  * subpasta direta da raiz do jogo. Procura nessa ordem e devolve o primeiro.
  */
-export function findSptExecutable(clientRoot: string, serverRoot: string, alvo: "server" | "launcher"): string | null {
-  const nomes = alvo === "server" ? SERVER_EXE_CANDIDATES : LAUNCHER_EXE_CANDIDATES;
+export function findSptExecutable(
+  clientRoot: string,
+  serverRoot: string,
+  alvo: "server" | "launcher",
+  plataforma: NodeJS.Platform = process.platform
+): string | null {
+  const nomes = candidatosExecutavel(alvo, plataforma);
   const pastas = alvo === "server" ? [serverRoot, clientRoot] : [clientRoot, serverRoot];
   try {
     for (const entrada of fs.readdirSync(clientRoot, { withFileTypes: true })) {
@@ -974,7 +1058,8 @@ export function findSptExecutable(clientRoot: string, serverRoot: string, alvo: 
 }
 
 export function hasServerExe(dir: string): boolean {
-  return SERVER_EXE_CANDIDATES.some((exe) => fs.existsSync(path.join(dir, exe)));
+  // Qualquer plataforma: a raiz do servidor é achada do mesmo jeito em todo lugar.
+  return [...SERVER_EXE_CANDIDATES, ...SERVER_EXE_LINUX].some((exe) => fs.existsSync(path.join(dir, exe)));
 }
 
 /**
@@ -1850,6 +1935,49 @@ export async function installModFromArchive(
  * maioria) clientRoot e serverRoot são a mesma pasta, então isso não muda nada na prática.
  */
 /**
+ * No Linux "bepinex/Plugins" e "BepInEx/plugins" são pastas diferentes. Um mod
+ * empacotado com outra caixa criaria uma pasta paralela que o jogo nunca lê (e o
+ * servidor, no caso de "User/Mods"). Aqui as pastas que a SPT conhece ganham o
+ * nome canônico antes da mesclagem. Só esses níveis: o que fica dentro da pasta
+ * do mod é do autor e não é tocado. No Windows a caixa não importa e nada muda.
+ */
+const CAIXA_CANONICA: Record<string, Record<string, string>> = {
+  "": { bepinex: "BepInEx", user: "user" },
+  BepInEx: { plugins: "plugins", patchers: "patchers", config: "config" },
+  user: { mods: "mods" }
+};
+
+export function _normalizarCaixaDasPastas(mergeRoot: string, plataforma: NodeJS.Platform = process.platform): void {
+  if (plataforma !== "linux") return;
+  for (const [nivel, nomes] of Object.entries(CAIXA_CANONICA)) {
+    const pasta = path.join(mergeRoot, nivel);
+    if (!fs.existsSync(pasta)) continue;
+    for (const entrada of fs.readdirSync(pasta, { withFileTypes: true })) {
+      const canonico = nomes[entrada.name.toLowerCase()];
+      if (!entrada.isDirectory() || !canonico || entrada.name === canonico) continue;
+      const origem = path.join(pasta, entrada.name);
+      const destino = path.join(pasta, canonico);
+      if (fs.existsSync(destino)) {
+        fundirSemSobrescrever(origem, destino);
+        fs.rmSync(origem, { recursive: true, force: true });
+      } else {
+        fs.renameSync(origem, destino);
+      }
+    }
+  }
+}
+
+/** Move o conteúdo de origem pra dentro de destino; num conflito, o que já está no destino fica. */
+function fundirSemSobrescrever(origem: string, destino: string): void {
+  for (const entrada of fs.readdirSync(origem, { withFileTypes: true })) {
+    const de = path.join(origem, entrada.name);
+    const para = path.join(destino, entrada.name);
+    if (!fs.existsSync(para)) fs.renameSync(de, para);
+    else if (entrada.isDirectory() && fs.statSync(para).isDirectory()) fundirSemSobrescrever(de, para);
+  }
+}
+
+/**
  * Alguns mods empacotam a parte de servidor dentro de uma pasta-embrulho (quase sempre
  * chamada "SPT"), lado a lado com o BepInEx solto na raiz:
  *
@@ -1906,6 +2034,7 @@ function performMerge(
   forgeInfo?: ForgeInstallInfo
 ): InstallResult {
   flattenWrapperDirs(mergeRoot);
+  _normalizarCaixaDasPastas(mergeRoot);
   const mergeEntries = fs.readdirSync(mergeRoot, { withFileTypes: true });
   const hasUserFolder = mergeEntries.some((e) => e.isDirectory() && e.name.toLowerCase() === "user");
   const hasBepInExFolder = mergeEntries.some((e) => e.isDirectory() && e.name.toLowerCase() === "bepinex");

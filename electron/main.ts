@@ -48,6 +48,7 @@ import {
   getDownloadCache,
   sevenZipAvailable,
   findSptExecutable,
+  candidatosExecutavel,
   setManualForgeMatch,
   clearManualForgeMatch,
   setManualVersion,
@@ -332,7 +333,7 @@ ipcMain.handle("select-spt-folder", async () => {
   if (!resolved) {
     return {
       success: false,
-      message: "Couldn't find an SPT instance in that folder or its direct subfolders. Select the folder that has SPT.Server.exe."
+      message: `Couldn't find an SPT instance in that folder or its direct subfolders. Select the folder that has ${candidatosExecutavel("server")[0]}.`
     };
   }
   store.set("sptPath", resolved.instance.clientRoot);
@@ -843,11 +844,14 @@ function alvoValido(alvo: unknown): alvo is "server" | "launcher" {
 
 ipcMain.handle("get-launch-targets", () => {
   const sptPath = store.get("sptPath");
-  if (!sptPath) return { server: false, launcher: false };
+  // Os nomes vão junto pra dica dos botões: SPT.Server.exe no Windows, SPT.Server.Linux no Linux.
+  const nomes = { serverExe: candidatosExecutavel("server")[0], launcherExe: candidatosExecutavel("launcher")[0] };
+  if (!sptPath) return { server: false, launcher: false, ...nomes };
   const serverRoot = getServerRoot()!;
   return {
     server: findSptExecutable(sptPath, serverRoot, "server") !== null,
-    launcher: findSptExecutable(sptPath, serverRoot, "launcher") !== null
+    launcher: findSptExecutable(sptPath, serverRoot, "launcher") !== null,
+    ...nomes
   };
 });
 
@@ -859,7 +863,7 @@ ipcMain.handle("launch-spt", async (_event, alvo: unknown) => {
   if (!exe) {
     return {
       success: false,
-      message: alvo === "server" ? "SPT.Server.exe wasn't found in this instance." : "SPT.Launcher.exe wasn't found in this instance."
+      message: `${candidatosExecutavel(alvo)[0]} wasn't found in this instance.`
     };
   }
   // Clicar duas vezes subiria dois servidores brigando pela mesma porta.
@@ -867,10 +871,19 @@ ipcMain.handle("launch-spt", async (_event, alvo: unknown) => {
     return { success: false, message: alvo === "server" ? "The server is already running." : "The launcher is already running." };
   }
   try {
-    await iniciarExecutavel(exe);
+    const { semTerminal } = await iniciarExecutavel(exe, alvo === "server");
+    if (semTerminal) {
+      return {
+        success: true,
+        message: "Starting the SPT server in the background (no terminal emulator found, so no console window). Its log is in user/logs."
+      };
+    }
     return { success: true, message: alvo === "server" ? "Starting the SPT server..." : "Starting the SPT launcher..." };
   } catch (err) {
-    return { success: false, message: `Couldn't start ${path.basename(exe)}: ${err instanceof Error ? err.message : String(err)}` };
+    const msg = err instanceof Error ? err.message : String(err);
+    // A do terminal já é completa (e tem tradução própria); as outras ganham o nome do exe.
+    if (msg.startsWith("Couldn't open the terminal")) return { success: false, message: msg };
+    return { success: false, message: `Couldn't start ${path.basename(exe)}: ${msg}` };
   }
 });
 

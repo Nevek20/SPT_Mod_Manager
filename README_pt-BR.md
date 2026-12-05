@@ -26,7 +26,17 @@ Instale, atualize, ative, desative e remova mods sem ficar mexendo em pasta. Nav
 
 O app também verifica se saiu versão nova dele mesmo, então você não precisa voltar aqui pra conferir.
 
-**Requisitos:** Windows 10 ou 11 (x64) e um SPT já instalado. Linux e macOS ainda não têm suporte oficial.
+**Requisitos:** Windows 10 ou 11 (x64), ou Linux (x64), e um SPT já instalado. macOS não tem suporte.
+
+### Linux
+
+1. Baixe o `SPT-Mod-Manager-x.x.x-linux-x86_64.AppImage` em [Releases](https://github.com/Nevek20/SPT_Mod_Manager/releases/latest), dê permissão de execução (`chmod +x SPT-Mod-Manager-*.AppImage`) e rode.
+2. AppImage precisa do FUSE 2: pacote `fuse2` no Arch, `libfuse2` (ou `libfuse2t64`) no Debian/Ubuntu.
+3. Aponte o app pra pasta do jogo da versão Linux do SPT instalada pelo SPT Installer oficial. O servidor em `SPT_Runtime` é encontrado sozinho.
+
+**Servidor** abre no seu terminal (`$TERMINAL`, ou um dos comuns, como Konsole, GNOME Terminal, kitty ou xterm). Se não houver nenhum, o servidor roda em segundo plano e o log fica em `user/logs`. **Launcher** inicia o `SPT.Launcher.Linux`.
+
+Se um release ainda não tiver o AppImage anexado, gere você mesmo com Node.js 20+: `npm ci && npm run electron:build -- --linux`. O AppImage fica em `release/`.
 
 ---
 

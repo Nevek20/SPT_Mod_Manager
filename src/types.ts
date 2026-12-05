@@ -331,7 +331,7 @@ export interface ModManagerAPI {
   ackGpuNotice: () => Promise<void>;
   relaunchApp: () => Promise<{ success: boolean; message?: string }>;
   /** Quais executáveis existem nesta instância. */
-  getLaunchTargets: () => Promise<{ server: boolean; launcher: boolean }>;
+  getLaunchTargets: () => Promise<{ server: boolean; launcher: boolean; serverExe: string; launcherExe: string }>;
   launchSpt: (alvo: "server" | "launcher") => Promise<{ success: boolean; message: string }>;
   /** Vincula o mod (pelo nome original da pasta) a uma página do catálogo; versão opcional. */
   setManualForgeMatch: (folderName: string, referencia: string, versao?: string) => Promise<{ success: boolean; message: string; modName?: string }>;
