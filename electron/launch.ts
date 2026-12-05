@@ -194,16 +194,23 @@ export function iniciarExecutavel(exe: string, ehConsole = false): Promise<{ sem
 }
 
 /**
- * O executável já está rodando? Pergunta ao Windows pelo nome do processo,
+ * O executável já está rodando? Pergunta ao sistema pelo nome do processo,
  * porque o app não acompanha mais o processo que iniciou (quem fica vivo é o
- * filho do start). Isso também pega o servidor aberto por fora do app, que
- * brigaria pela mesma porta.
+ * filho do start, ou do terminal no Linux). Isso também pega o servidor aberto
+ * por fora do app, que brigaria pela mesma porta.
  *
- * Na dúvida (tasklist indisponível), responde false: bloquear o botão por
+ * Windows: tasklist. Linux: /proc — só o argv[0] conta, nunca os outros
+ * argumentos, senão a janela do terminal (kitty .../SPT.Server.Linux) ou um
+ * grep passariam por servidor rodando. Sob Wine/Proton o argv[0] do processo do
+ * jogo é o caminho Windows do exe (Z:\...\EscapeFromTarkov.exe), então o mesmo
+ * teste serve.
+ *
+ * Na dúvida (consulta indisponível), responde false: bloquear o botão por
  * falha da consulta seria pior que deixar abrir.
  */
-export function estaRodando(exe: string): Promise<boolean> {
-  if (process.platform !== "win32") return Promise.resolve(false);
+export function estaRodando(exe: string, plataforma: NodeJS.Platform = process.platform, dirProc = "/proc"): Promise<boolean> {
+  if (plataforma === "linux") return Promise.resolve(rodandoNoLinux(nomeBase(exe), dirProc));
+  if (plataforma !== "win32") return Promise.resolve(false);
   const nome = path.win32.basename(exe);
   return new Promise((resolve) => {
     execFile("tasklist", ["/FI", `IMAGENAME eq ${nome}`, "/NH", "/FO", "CSV"], { windowsHide: true, timeout: 5000 }, (err, stdout) => {
@@ -211,4 +218,35 @@ export function estaRodando(exe: string): Promise<boolean> {
       resolve(stdout.toLowerCase().includes(`"${nome.toLowerCase()}"`));
     });
   });
+}
+
+function nomeBase(caminho: string): string {
+  return caminho.split(/[\\/]/).pop() ?? caminho;
+}
+
+/** cmdline: conteúdo cru de /proc/<pid>/cmdline (separado por \0). comm: /proc/<pid>/comm. */
+export function processoChamado(cmdline: string, comm: string, nome: string): boolean {
+  const alvo = nome.toLowerCase();
+  if (cmdline) return nomeBase(cmdline.split("\0")[0]).toLowerCase() === alvo;
+  // Sem cmdline (processo zumbi, thread do kernel): só sobra o comm, que o kernel corta em 15 caracteres.
+  return comm.trim().toLowerCase() === alvo.slice(0, 15);
+}
+
+function rodandoNoLinux(nome: string, dirProc: string): boolean {
+  let pids: string[];
+  try {
+    pids = fs.readdirSync(dirProc).filter((e) => /^\d+$/.test(e));
+  } catch {
+    return false;
+  }
+  for (const pid of pids) {
+    try {
+      const cmdline = fs.readFileSync(path.join(dirProc, pid, "cmdline"), "utf8");
+      const comm = cmdline ? "" : fs.readFileSync(path.join(dirProc, pid, "comm"), "utf8");
+      if (processoChamado(cmdline, comm, nome)) return true;
+    } catch {
+      // o processo sumiu no meio da leitura, ou é de outro usuário
+    }
+  }
+  return false;
 }
