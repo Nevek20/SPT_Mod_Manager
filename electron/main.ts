@@ -868,7 +868,13 @@ ipcMain.handle("launch-spt", async (_event, alvo: unknown) => {
     return { success: false, message: alvo === "server" ? "The server is already running." : "The launcher is already running." };
   }
   try {
-    await iniciarExecutavel(exe);
+    const { semTerminal } = await iniciarExecutavel(exe, alvo === "server");
+    if (semTerminal) {
+      return {
+        success: true,
+        message: "Starting the SPT server in the background (no terminal emulator found, so no console window). Its log is in user/logs."
+      };
+    }
     return { success: true, message: alvo === "server" ? "Starting the SPT server..." : "Starting the SPT launcher..." };
   } catch (err) {
     return { success: false, message: `Couldn't start ${path.basename(exe)}: ${err instanceof Error ? err.message : String(err)}` };

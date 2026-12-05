@@ -10,6 +10,7 @@
  * Agora vai pelo "start" do cmd, que é o que o Explorer faz no clique duplo:
  * console próprio, pasta de trabalho certa e processo independente do app.
  */
+import fs from "fs";
 import path from "path";
 import { execFile, spawn } from "child_process";
 
@@ -37,7 +38,142 @@ export function comandoIniciar(exe: string, plataforma: NodeJS.Platform = proces
   };
 }
 
-export function iniciarExecutavel(exe: string): Promise<void> {
+// --- Linux ---
+//
+// O mesmo problema do Windows, com outra cara: o SPT.Server.Linux é de console, e
+// spawnado com detached + stdio ignorado ele roda sem janela nenhuma — o usuário
+// não vê o log nem sabe se subiu. O .desktop que o SPT Installer cria usa
+// Terminal=true; aqui a gente faz o equivalente abrindo um emulador de terminal.
+// O launcher é app de janela e vai direto.
+
+/** Procurados nesta ordem quando $TERMINAL não está definido ou não existe. */
+export const TERMINAIS_CONHECIDOS = [
+  "xdg-terminal-exec",
+  "x-terminal-emulator",
+  "konsole",
+  "gnome-terminal",
+  "ptyxis",
+  "kitty",
+  "alacritty",
+  "foot",
+  "wezterm",
+  "xfce4-terminal",
+  "xterm"
+];
+
+/** Caminho do terminal a usar, ou null se não há nenhum. noPath resolve um nome no PATH. */
+export function encontrarTerminal(env: NodeJS.ProcessEnv, noPath: (nome: string) => string | null): string | null {
+  const preferido = env.TERMINAL?.trim().split(/\s+/)[0];
+  if (preferido) {
+    const achado = noPath(preferido);
+    if (achado) return achado;
+  }
+  for (const nome of TERMINAIS_CONHECIDOS) {
+    const achado = noPath(nome);
+    if (achado) return achado;
+  }
+  return null;
+}
+
+/** Argumentos pra o terminal executar o exe. O exe é sempre um argumento só, sem shell. */
+export function argsTerminal(terminal: string, exe: string): string[] {
+  switch (path.basename(terminal)) {
+    case "xdg-terminal-exec":
+    case "kitty":
+    case "foot":
+      return [exe];
+    case "gnome-terminal":
+    case "ptyxis":
+      return ["--", exe];
+    case "wezterm":
+      // O wezterm abre na pasta dele, não na herdada; o servidor procura SPT_Data e user/ relativos à pasta de trabalho.
+      return ["start", "--cwd", path.dirname(exe), "--", exe];
+    case "xfce4-terminal":
+      return ["-x", exe];
+    default:
+      // konsole, alacritty, xterm, x-terminal-emulator e o que vier no $TERMINAL: -e é a convenção.
+      return ["-e", exe];
+  }
+}
+
+export function comandoIniciarLinux(exe: string, ehConsole: boolean, terminal: string | null): ComandoIniciar & { semTerminal: boolean } {
+  if (!ehConsole || !terminal) return { file: exe, args: [], verbatim: false, semTerminal: ehConsole && !terminal };
+  return { file: terminal, args: argsTerminal(terminal, exe), verbatim: false, semTerminal: false };
+}
+
+const VARIAVEIS_DE_CAMINHO = [
+  "LD_LIBRARY_PATH",
+  "PATH",
+  "XDG_DATA_DIRS",
+  "GSETTINGS_SCHEMA_DIR",
+  "QT_PLUGIN_PATH",
+  "PYTHONPATH",
+  "PERLLIB",
+  "GST_PLUGIN_SYSTEM_PATH"
+];
+
+/**
+ * Rodando de dentro de um AppImage, o ambiente aponta pra montagem dele
+ * (/tmp/.mount_xxx): bibliotecas, PATH, dados. Um terminal ou o servidor que
+ * herdassem isso carregariam as libs do AppImage no lugar das do sistema — e
+ * quebrariam quando o app fechasse e a montagem sumisse. Os filhos recebem o
+ * ambiente como ele era antes do AppImage.
+ */
+export function ambienteSemAppImage(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const limpo: NodeJS.ProcessEnv = { ...env };
+  const appdir = env.APPDIR;
+  if (!appdir) return limpo;
+  for (const v of ["APPDIR", "APPIMAGE", "ARGV0", "OWD"]) delete limpo[v];
+  for (const v of VARIAVEIS_DE_CAMINHO) {
+    const valor = limpo[v];
+    if (valor === undefined) continue;
+    const resto = valor.split(":").filter((p) => p && !p.startsWith(appdir));
+    if (resto.length) limpo[v] = resto.join(":");
+    else delete limpo[v];
+  }
+  return limpo;
+}
+
+function noPathDoSistema(nome: string): string | null {
+  if (nome.includes("/")) {
+    try {
+      fs.accessSync(nome, fs.constants.X_OK);
+      return nome;
+    } catch {
+      return null;
+    }
+  }
+  for (const pasta of (process.env.PATH ?? "").split(":")) {
+    if (!pasta) continue;
+    const candidato = path.join(pasta, nome);
+    try {
+      fs.accessSync(candidato, fs.constants.X_OK);
+      if (fs.statSync(candidato).isFile()) return candidato;
+    } catch {
+      // não está nesta pasta
+    }
+  }
+  return null;
+}
+
+/** ehConsole: o exe precisa de uma janela de console (o servidor). Só faz diferença no Linux. */
+export function iniciarExecutavel(exe: string, ehConsole = false): Promise<{ semTerminal: boolean }> {
+  if (process.platform === "linux") {
+    const cmd = comandoIniciarLinux(exe, ehConsole, encontrarTerminal(process.env, noPathDoSistema));
+    return new Promise((resolve, reject) => {
+      const filho = spawn(cmd.file, cmd.args, {
+        cwd: path.dirname(exe),
+        detached: true,
+        stdio: "ignore",
+        env: ambienteSemAppImage(process.env)
+      });
+      filho.once("error", reject);
+      filho.once("spawn", () => {
+        filho.unref();
+        resolve({ semTerminal: cmd.semTerminal });
+      });
+    });
+  }
   const cmd = comandoIniciar(exe);
   return new Promise((resolve, reject) => {
     const filho = spawn(cmd.file, cmd.args, {
@@ -52,7 +188,7 @@ export function iniciarExecutavel(exe: string): Promise<void> {
     // O cmd termina logo depois de disparar o start: o spawn deu certo.
     filho.once("spawn", () => {
       filho.unref();
-      resolve();
+      resolve({ semTerminal: false });
     });
   });
 }
