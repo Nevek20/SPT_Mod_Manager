@@ -83,6 +83,10 @@ export function detectSptVersion(sptPath: string): string | undefined {
 // (ex: "3.11.5") e não entenderia "Tarkov 0.16.9.40087". Em instalações
 // SPT 4.0+ que não expõem mais esse campo, retorna undefined de propósito —
 // melhor pedir pro usuário informar do que mandar algo errado pro Forge.
+// O SPT.Server.Linux é um host nativo (ELF) sem versão nenhuma; quem carrega o
+// ProductVersion no Linux é a dll .NET ao lado dele, que também é um PE.
+const SERVER_VERSION_FILES = ["SPT.Server.exe", "Aki.Server.exe", "SPT.Server.Linux.dll", "SPT.Server.dll"];
+
 export function detectSptSemver(sptPath: string, serverRoot?: string): string | undefined {
   const core = findCoreJson(sptPath);
   if (typeof core?.sptVersion === "string") return core.sptVersion;
@@ -97,7 +101,7 @@ export function detectSptSemver(sptPath: string, serverRoot?: string): string | 
   // instalação dividida — que é justamente o layout padrão do 4.1.
   for (const root of [serverRoot, sptPath]) {
     if (!root) continue;
-    for (const exe of SERVER_EXE_CANDIDATES) {
+    for (const exe of SERVER_VERSION_FILES) {
       const version = readExeProductVersion(path.join(root, exe));
       if (version) return version;
     }
@@ -934,6 +938,11 @@ export function resolveModPath(
   return path.join(dir, mod.id);
 }
 const SERVER_EXE_CANDIDATES = ["SPT.Server.exe", "Aki.Server.exe"];
+// Build Linux do SPT (SPT Installer oficial): mesmos lugares, outro nome. O
+// instalador põe os .exe ao lado, mas no Linux eles não rodam, então nunca
+// servem de plano B pra iniciar — só pra achar a raiz do servidor.
+const SERVER_EXE_LINUX = ["SPT.Server.Linux"];
+const LAUNCHER_EXE_LINUX = ["SPT.Launcher.Linux"];
 const CLIENT_EXE_CANDIDATES = ["EscapeFromTarkov.exe"];
 
 function hasClientMarkers(dir: string): boolean {
@@ -943,6 +952,12 @@ function hasClientMarkers(dir: string): boolean {
 /** Prova FORTE de raiz do servidor: o executável dele. */
 const LAUNCHER_EXE_CANDIDATES = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
 
+/** Nomes do executável que dá pra iniciar nesta plataforma. */
+export function candidatosExecutavel(alvo: "server" | "launcher", plataforma: NodeJS.Platform = process.platform): string[] {
+  if (plataforma === "linux") return alvo === "server" ? SERVER_EXE_LINUX : LAUNCHER_EXE_LINUX;
+  return alvo === "server" ? SERVER_EXE_CANDIDATES : LAUNCHER_EXE_CANDIDATES;
+}
+
 /**
  * Onde está o executável do servidor ou do launcher desta instância.
  *
@@ -950,8 +965,13 @@ const LAUNCHER_EXE_CANDIDATES = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
  * conforme a versão e o jeito de instalar: raiz do jogo, raiz do servidor ou uma
  * subpasta direta da raiz do jogo. Procura nessa ordem e devolve o primeiro.
  */
-export function findSptExecutable(clientRoot: string, serverRoot: string, alvo: "server" | "launcher"): string | null {
-  const nomes = alvo === "server" ? SERVER_EXE_CANDIDATES : LAUNCHER_EXE_CANDIDATES;
+export function findSptExecutable(
+  clientRoot: string,
+  serverRoot: string,
+  alvo: "server" | "launcher",
+  plataforma: NodeJS.Platform = process.platform
+): string | null {
+  const nomes = candidatosExecutavel(alvo, plataforma);
   const pastas = alvo === "server" ? [serverRoot, clientRoot] : [clientRoot, serverRoot];
   try {
     for (const entrada of fs.readdirSync(clientRoot, { withFileTypes: true })) {
@@ -974,7 +994,8 @@ export function findSptExecutable(clientRoot: string, serverRoot: string, alvo: 
 }
 
 export function hasServerExe(dir: string): boolean {
-  return SERVER_EXE_CANDIDATES.some((exe) => fs.existsSync(path.join(dir, exe)));
+  // Qualquer plataforma: a raiz do servidor é achada do mesmo jeito em todo lugar.
+  return [...SERVER_EXE_CANDIDATES, ...SERVER_EXE_LINUX].some((exe) => fs.existsSync(path.join(dir, exe)));
 }
 
 /**

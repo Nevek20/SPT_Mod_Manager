@@ -48,6 +48,7 @@ import {
   getDownloadCache,
   sevenZipAvailable,
   findSptExecutable,
+  candidatosExecutavel,
   setManualForgeMatch,
   clearManualForgeMatch,
   setManualVersion,
@@ -332,7 +333,7 @@ ipcMain.handle("select-spt-folder", async () => {
   if (!resolved) {
     return {
       success: false,
-      message: "Couldn't find an SPT instance in that folder or its direct subfolders. Select the folder that has SPT.Server.exe."
+      message: `Couldn't find an SPT instance in that folder or its direct subfolders. Select the folder that has ${candidatosExecutavel("server")[0]}.`
     };
   }
   store.set("sptPath", resolved.instance.clientRoot);
@@ -859,7 +860,7 @@ ipcMain.handle("launch-spt", async (_event, alvo: unknown) => {
   if (!exe) {
     return {
       success: false,
-      message: alvo === "server" ? "SPT.Server.exe wasn't found in this instance." : "SPT.Launcher.exe wasn't found in this instance."
+      message: `${candidatosExecutavel(alvo)[0]} wasn't found in this instance.`
     };
   }
   // Clicar duas vezes subiria dois servidores brigando pela mesma porta.
