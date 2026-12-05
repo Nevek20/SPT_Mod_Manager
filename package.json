@@ -78,6 +78,19 @@
       "icon": "build/icon.ico",
       "artifactName": "SPT-Mod-Manager-${version}-${os}-${arch}.${ext}"
     },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "Game",
+      "artifactName": "SPT-Mod-Manager-${version}-${os}-${arch}.${ext}"
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
