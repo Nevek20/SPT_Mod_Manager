@@ -220,8 +220,62 @@ export function detectArchiveFormat(archivePath: string): ArchiveFormat | "html"
 // evita chegar perto do teto por causa de overhead interno.
 const LARGE_ARCHIVE_THRESHOLD_BYTES = 1_500_000_000;
 
+/**
+ * No Linux o 7za do pacote 7zip-bin chega sem permissão de execução (o pacote
+ * perde o bit no npm). Em dev um chmod resolve; dentro do AppImage o sistema de
+ * arquivos é só leitura, e quem garante o bit é o scripts/afterPack.cjs na hora
+ * de empacotar. Se mesmo assim não der, serve o 7-Zip do sistema.
+ */
+export interface Deps7z {
+  executavel(p: string): boolean;
+  tornarExecutavel(p: string): boolean;
+  noPath(nome: string): string | null;
+}
+
+export function escolherBinario7z(bundled: string, plataforma: NodeJS.Platform, deps: Deps7z): string | null {
+  if (plataforma !== "linux") return bundled;
+  if (deps.executavel(bundled)) return bundled;
+  if (deps.tornarExecutavel(bundled) && deps.executavel(bundled)) return bundled;
+  return deps.noPath("7za") ?? deps.noPath("7z") ?? deps.noPath("7zz") ?? null;
+}
+
+const deps7zDoSistema: Deps7z = {
+  executavel(p) {
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  tornarExecutavel(p) {
+    try {
+      fs.chmodSync(p, 0o755);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  noPath(nome) {
+    for (const pasta of (process.env.PATH ?? "").split(":")) {
+      if (!pasta) continue;
+      const candidato = path.join(pasta, nome);
+      try {
+        fs.accessSync(candidato, fs.constants.X_OK);
+        return candidato;
+      } catch {
+        // não está nesta pasta
+      }
+    }
+    return null;
+  }
+};
+
+/** Lança com a mensagem de 7-Zip faltando quando não há binário que rode. */
 function sevenZipBinary(): string {
-  return resolveUnpackedBinaryPath(path7za);
+  const bin = escolherBinario7z(resolveUnpackedBinaryPath(path7za), process.platform, deps7zDoSistema);
+  if (!bin) throw new Error(mensagem7zFaltando());
+  return bin;
 }
 
 /** O 7za.exe está onde deveria? Falta quando o app roda de dentro de um .zip/.rar sem extrair. */
@@ -236,6 +290,13 @@ export function sevenZipAvailable(): boolean {
 export const SEVEN_ZIP_MISSING_MESSAGE =
   "The bundled 7-Zip helper (7za.exe) is missing. This happens when the app is run from inside a .zip/.rar without extracting it first, or when an antivirus quarantined the file. Extract the whole SPT Mod Manager folder (or use the installer) and try again.";
 
+const SEVEN_ZIP_MISSING_MESSAGE_LINUX =
+  "The bundled 7-Zip helper (7za) can't be run, and no 7-Zip was found on the system. Install 7zip (or p7zip) from your distribution's packages and try again.";
+
+export function mensagem7zFaltando(plataforma: NodeJS.Platform = process.platform): string {
+  return plataforma === "linux" ? SEVEN_ZIP_MISSING_MESSAGE_LINUX : SEVEN_ZIP_MISSING_MESSAGE;
+}
+
 /**
  * "spawn ...\7za.exe ENOENT" não diz nada pra ninguém. Era o relato de quem
  * abriu o app direto de dentro do .rar: o WinRAR extrai só o .exe pra uma pasta
@@ -243,8 +304,9 @@ export const SEVEN_ZIP_MISSING_MESSAGE =
  */
 function explainSevenZipError(err: Error): Error {
   const msg = err?.message ?? String(err);
-  if (/ENOENT/.test(msg) && /7za/i.test(msg)) return new Error(SEVEN_ZIP_MISSING_MESSAGE);
-  if (!sevenZipAvailable()) return new Error(SEVEN_ZIP_MISSING_MESSAGE);
+  if (/ENOENT/.test(msg) && /7za/i.test(msg)) return new Error(mensagem7zFaltando());
+  if (process.platform === "linux" && /EACCES/.test(msg) && /7z/i.test(msg)) return new Error(mensagem7zFaltando());
+  if (!sevenZipAvailable()) return new Error(mensagem7zFaltando());
   return err;
 }
 
@@ -292,7 +354,7 @@ async function extractArchive(archivePath: string, destDir: string): Promise<voi
         return;
       } catch (err7) {
         const m = err7 instanceof Error ? err7.message : String(err7);
-        if (m === SEVEN_ZIP_MISSING_MESSAGE || m.startsWith("File rejected for security reasons")) throw err7;
+        if (m === mensagem7zFaltando() || m.startsWith("File rejected for security reasons")) throw err7;
         throw new Error(`${DAMAGED_ARCHIVE_MESSAGE} (${errAdm instanceof Error ? errAdm.message : String(errAdm)})`);
       }
     }
@@ -303,7 +365,7 @@ async function extractArchive(archivePath: string, destDir: string): Promise<voi
       return await extractWithSevenZip(archivePath, destDir);
     } catch (err) {
       const m = err instanceof Error ? err.message : String(err);
-      if (m === SEVEN_ZIP_MISSING_MESSAGE) throw err;
+      if (m === mensagem7zFaltando()) throw err;
       throw new Error(`${DAMAGED_ARCHIVE_MESSAGE} (${m})`);
     }
   }
