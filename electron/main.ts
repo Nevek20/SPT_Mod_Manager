@@ -50,6 +50,7 @@ import {
   loadCustomCategories,
   saveCustomCategories,
   configureDownloadCache,
+  configurarVersaoSptParaBuilds,
   getDownloadCache,
   sevenZipAvailable,
   findSptExecutable,
@@ -132,6 +133,23 @@ setHttpFetch(async (url, init) => {
 // Aplica a fonte salva antes de qualquer chamada de rede. Sem isto o app usaria
 // o padrão até a primeira troca, ignorando a escolha do usuário na sessão toda.
 setModSource(store.get("modSourceKey"));
+
+// Builds por versão do SPT (ver modManager.ts, aplicarBuilds): toda resposta da
+// fonte escolhe o arquivo da versão do SPT desta instância. A detecção lê o
+// executável do servidor, então guarda o resultado por alguns segundos em vez
+// de ler a cada resposta da API.
+let versaoSptMemo: { chave: string; valor: string | undefined; quando: number } | null = null;
+configurarVersaoSptParaBuilds(() => {
+  const sptPath = store.get("sptPath");
+  const override = store.get("sptVersionOverride");
+  if (override) return override;
+  if (!sptPath) return undefined;
+  const chave = sptPath;
+  if (versaoSptMemo && versaoSptMemo.chave === chave && Date.now() - versaoSptMemo.quando < 30_000) return versaoSptMemo.valor;
+  const valor = detectSptSemver(sptPath, getServerRoot() ?? undefined);
+  versaoSptMemo = { chave, valor, quando: Date.now() };
+  return valor;
+});
 
 // sptPath (armazenado) é sempre a raiz de CLIENT. serverRoot é igual a sptPath na
 // grande maioria das instâncias; só é diferente quando a instalação é "dividida" (o

@@ -3448,8 +3448,9 @@ function rotuloEndpoint(url: string): string {
  */
 async function lerJson(res: Response, ondeVeio: string): Promise<any> {
   const texto = await res.text();
+  let json: any;
   try {
-    return JSON.parse(texto);
+    json = JSON.parse(texto);
   } catch {
     const tipo = res.headers.get("content-type") || "no content-type";
     const inicio = texto.trim().slice(0, 120).replace(/\s+/g, " ");
@@ -3457,6 +3458,69 @@ async function lerJson(res: Response, ondeVeio: string): Promise<any> {
       `${ondeVeio} responded ${res.status} ${res.statusText} instead of JSON ` +
         `(${tipo}). Start of response: ${inicio || "(empty)"}`
     );
+  }
+  aplicarBuilds(json, versaoSptParaBuilds());
+  return json;
+}
+
+/* --------------------------------------------------------------------------
+ * Builds por versão do SPT (sp-mod.com, dezembro de 2026).
+ *
+ * Uma versão de mod pode ter vários "builds", um arquivo por faixa de SPT
+ * (ex.: Volcano's Subtitle 2.4.2: ~4.1, ~4.0.13 e ~3.11). A API continua
+ * mandando o `link` e a `spt_version_constraint` da versão, mas o link é o do
+ * PRIMEIRO build e a faixa é a junção de todos ("~4.1 || ~4.0.13 || ~3.11"):
+ * quem estava no 4.0 instalava o arquivo do 4.1, e o app ainda dizia que era
+ * compatível.
+ *
+ * Aqui, logo depois de ler o JSON da fonte, toda versão com `builds` passa a
+ * ter o link, a faixa e o tamanho do build que serve pra versão do SPT da
+ * instância. O resto do app (busca, versões, dependências, perfis, addons...)
+ * continua lendo `link` como antes e já recebe o arquivo certo. Sem build que
+ * sirva, a versão fica como veio, e a faixa juntada já faz ela aparecer como
+ * incompatível. O /mods/updates já devolve o build certo sozinho.
+ * ------------------------------------------------------------------------ */
+let fornecedorVersaoSpt: (() => string | undefined) | null = null;
+
+/** O main informa de onde vem a versão do SPT da instância (override ou detectada). */
+export function configurarVersaoSptParaBuilds(fn: (() => string | undefined) | null) {
+  fornecedorVersaoSpt = fn;
+}
+
+function versaoSptParaBuilds(): string | undefined {
+  try {
+    return fornecedorVersaoSpt?.() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** O build que serve pra esta versão do SPT, ou undefined. Exportado pra teste. */
+export function escolherBuild(builds: unknown, versaoSpt: string | undefined): any | undefined {
+  if (!versaoSpt || !Array.isArray(builds)) return undefined;
+  return builds.find(
+    (b: any) => typeof b?.link === "string" && b.link && typeof b?.spt_version_constraint === "string" && satisfaz(b.spt_version_constraint, versaoSpt) === true
+  );
+}
+
+/** Reescreve, no lugar, toda versão com `builds` pro build da versão do SPT. Exportado pra teste. */
+export function aplicarBuilds(no: unknown, versaoSpt: string | undefined, profundidade = 0): void {
+  if (!versaoSpt || profundidade > 8 || no === null || typeof no !== "object") return;
+  if (Array.isArray(no)) {
+    for (const item of no) aplicarBuilds(item, versaoSpt, profundidade + 1);
+    return;
+  }
+  const obj = no as Record<string, any>;
+  if (Array.isArray(obj.builds) && obj.builds.length > 1 && typeof obj.link === "string") {
+    const b = escolherBuild(obj.builds, versaoSpt);
+    if (b) {
+      obj.link = b.link;
+      obj.spt_version_constraint = b.spt_version_constraint;
+      if (b.content_length !== undefined) obj.content_length = b.content_length;
+    }
+  }
+  for (const valor of Object.values(obj)) {
+    if (valor !== null && typeof valor === "object") aplicarBuilds(valor, versaoSpt, profundidade + 1);
   }
 }
 
