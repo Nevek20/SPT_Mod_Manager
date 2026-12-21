@@ -113,8 +113,29 @@ export function ladoDoMod(alvo: string): "server" | "client" | "unknown" {
   })) {
     return "server";
   }
-  if (dlls.some((d) => !!readDllModMetadata(d, "client").guid)) return "client";
+  // Pelas REFERÊNCIAS do assembly, não por atributo. Até a 0.9.0 o teste de
+  // client era "o leitor de BepInPlugin achou um GUID", e ele aceita os
+  // atributos genéricos de qualquer DLL .NET (nome do assembly, "Release",
+  // AssemblyVersion): o SAIN.ServerInterop.dll, ajudante da parte de servidor
+  // do SAIN, virava "mod de client na pasta do servidor" numa instalação limpa.
+  const refs = dlls.map(referenciasDoDll);
+  if (refs.some((r) => r.servidor)) return "server";
+  if (refs.some((r) => r.client)) return "client";
   return "unknown";
+}
+
+/** O assembly referencia o servidor do SPT 4 ou o BepInEx? Exportado pra teste. */
+export function referenciasDoDll(dll: string): { servidor: boolean; client: boolean } {
+  try {
+    const b = fs.readFileSync(dll);
+    if (b.length < 2 || b[0] !== 0x4d || b[1] !== 0x5a) return { servidor: false, client: false };
+    return {
+      servidor: b.includes("SPTarkov.Server.Core") || b.includes("SPTarkov.DI"),
+      client: b.includes("BepInEx") && !b.includes("SPTarkov.Server.Core")
+    };
+  } catch {
+    return { servidor: false, client: false };
+  }
 }
 
 function pastas(clientRoot: string, serverRoot: string) {

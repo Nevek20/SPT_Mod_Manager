@@ -660,8 +660,17 @@ function looksLikeModName(value: string): boolean {
  * Sem essa distinção, os quatro do ozen virariam "dependência faltando".
  */
 function parseServerModMetadata(utf16: string[]): DllModMetadata | null {
-  const anchor = utf16.findIndex((v) => v === "ModMetadata");
-  if (anchor === -1) return null;
+  let anchor = utf16.findIndex((v) => v === "ModMetadata");
+  if (anchor === -1) {
+    // O nome do record é do autor: o SAIN chama o dele de "SAINServermodMetadata".
+    // O que não muda é o rótulo "ModGuid = " que o ToString do record gera, e ele
+    // só existe no metadata de mod de servidor do SPT 4. A âncora fica logo antes
+    // (e antes do " { ", quando ele vem separado).
+    const rotuloGuid = utf16.findIndex((v) => /^,?\s*ModGuid\s*=\s*$/.test(v));
+    if (rotuloGuid === -1) return null;
+    anchor = rotuloGuid - 1;
+    if (anchor >= 0 && DLL_ABERTURA_RE.test(utf16[anchor])) anchor--;
+  }
 
   // Consome o cabeçalho: a abertura do bloco e a sequência de rótulos, se houver.
   // Sem rótulo nenhum é o layout 4.0, e a janela começa logo aqui.
@@ -928,6 +937,8 @@ export function readDllModMetadata(dllPath: string, lado: LadoDoMod = "auto"): D
   }
 }
 
+const MODGUID_UTF16 = Buffer.from("ModGuid", "utf16le");
+
 function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): {
   version?: string;
   author?: string;
@@ -960,8 +971,23 @@ function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): {
       }
     }
 
-    // SPT 4.0: metadados dentro da DLL.
-    for (const dll of findFilesRecursive(modPath, ".dll")) {
+    // SPT 4.0: metadados dentro da DLL. Primeiro os DLLs que declaram metadata
+    // de verdade (BepInPlugin no client, o rótulo ModGuid no servidor): numa
+    // pasta com ajudantes, o primeiro DLL em ordem alfabética podia ser um deles,
+    // e os atributos genéricos dele viravam GUID e versão do mod (o client do
+    // SAIN aparecia como "SAIN.Preset.Shared 4.5.1.0" em vez de me.sol.sain 4.5.1).
+    const dlls = findFilesRecursive(modPath, ".dll");
+    const comMetadata = (dll: string) => {
+      try {
+        const b = fs.readFileSync(dll);
+        return b.includes("BepInPlugin") || b.includes(MODGUID_UTF16);
+      } catch {
+        return false;
+      }
+    };
+    const marcados = dlls.map((d) => ({ d, real: comMetadata(d) }));
+    const ordenados = [...marcados.filter((x) => x.real), ...marcados.filter((x) => !x.real)].map((x) => x.d);
+    for (const dll of ordenados) {
       const meta = readDllModMetadata(dll, lado);
       if (meta.version || meta.guid) {
         return {
