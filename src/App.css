@@ -735,8 +735,8 @@ header h1 {
 
 .toast-stack {
   position: fixed;
-  top: 20px;
-  right: 20px;
+  bottom: 20px;
+  left: 20px;
   z-index: 1000;
   display: flex;
   flex-direction: column;
@@ -3186,4 +3186,9 @@ details.upd-section > summary:hover {
   font-size: 12px;
   color: var(--text-dim);
   margin-bottom: 8px;
+}
+
+/* Toast fecha com um clique (ver ToastStack). */
+.toast {
+  cursor: pointer;
 }

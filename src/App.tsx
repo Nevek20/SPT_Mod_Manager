@@ -509,21 +509,39 @@ function selectionKey(mod: ModInfo): string {
 function ToastStack({
   toasts,
   detalhesLabel,
-  onDetalhes
+  fecharLabel,
+  onDetalhes,
+  onFechar
 }: {
   toasts: Toast[];
   detalhesLabel: string;
+  fecharLabel: string;
   onDetalhes: (toast: Toast) => void;
+  onFechar: (toast: Toast) => void;
 }) {
   if (toasts.length === 0) return null;
+  // Canto inferior esquerdo e some com um clique (pedido do urmom2221): no
+  // superior direito o aviso cobria os botões do cabeçalho até sumir sozinho.
   return (
     <div className="toast-stack">
       {toasts.map((t) => (
-        <div key={t.id} className={`toast ${t.ok ? "toast-ok" : "toast-error"}`}>
+        <div
+          key={t.id}
+          className={`toast ${t.ok ? "toast-ok" : "toast-error"}`}
+          role="status"
+          title={fecharLabel}
+          onClick={() => onFechar(t)}
+        >
           {t.ok ? "✔ " : "❌ "}
           {t.text}
           {!t.ok && relatavel(t.raw) && (
-            <button className="toast-details" onClick={() => onDetalhes(t)}>
+            <button
+              className="toast-details"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDetalhes(t);
+              }}
+            >
               {detalhesLabel}
             </button>
           )}
@@ -996,7 +1014,8 @@ export default function App() {
       () => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
       },
-      !ok && relatavel(raw) ? 12000 : 4000
+      // Sucesso é só confirmação: 3s bastam (e um clique fecha antes).
+      !ok && relatavel(raw) ? 12000 : ok ? 3000 : 5000
     );
   }, []);
 
@@ -2561,6 +2580,8 @@ export default function App() {
       <ToastStack
         toasts={toasts}
         detalhesLabel={t("error.details")}
+        fecharLabel={t("toast.clickToClose")}
+        onFechar={(toast) => setToasts((prev) => prev.filter((x) => x.id !== toast.id))}
         onDetalhes={(toast) => {
           setToasts((prev) => prev.filter((x) => x.id !== toast.id));
           void abrirErro(toast.text, toast.raw!);
