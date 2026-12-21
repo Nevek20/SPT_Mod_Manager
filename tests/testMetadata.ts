@@ -74,6 +74,27 @@ check(
 );
 
 // ---------------------------------------------------------------------------
+console.log("\nModGuid DEPOIS do link (Hood's Gambler Trader 2.0.1, relato do jsheppard)");
+// ---------------------------------------------------------------------------
+{
+  // Sequência real do DLL. O GUID do mod vem no fim, depois da Url; o primeiro
+  // GUID do bloco é o da DEPENDÊNCIA. Lido errado, o Gambler Trader virava o
+  // Content Backport e a checagem instalava um no lugar do outro.
+  const gambler = p(["ModMetadata",
+     "Name = ", ", Author = ", ", Contributors = ", ", Version = ", ", SptVersion = ",
+     ", Incompatibilities = ", ", ModDependencies = ", ", Url = ", ", License = ", ", ModGuid = ", ", HasPrepatcher = ",
+     "Hood's Gambler Trader", "Hood", "2.0.1", "~4.1.0",
+     "com.wtt.contentbackport", "~2.0.0",
+     "https://github.com/Hood26/SPT-GamblerTrader",
+     "com.hood.gamblertrader",
+     "mod_magazine", "61f7c9e189e6fb1a5e3ea78d"]);
+  check("o GUID é o do próprio mod, não o da dependência", gambler.guid, "com.hood.gamblertrader");
+  check("o Content Backport vira dependência", gambler.dependencies, [{ guid: "com.wtt.contentbackport", constraint: "~2.0.0" }]);
+  check("nome, autor, versão e SPT continuam", [gambler.name, gambler.author, gambler.version, gambler.sptVersion], ["Hood's Gambler Trader", "Hood", "2.0.1", "~4.1.0"]);
+  check("o lixo depois do GUID não vira nada", gambler.incompatibilities, undefined);
+}
+
+// ---------------------------------------------------------------------------
 console.log("\ndependencia (GUID + faixa) vs incompatibilidade (GUID sozinho)");
 // ---------------------------------------------------------------------------
 check(

@@ -667,10 +667,34 @@ function parseServerModMetadata(utf16: string[]): DllModMetadata | null {
   const ehVersao = (v: string) => DLL_VERSION_RE.test(v);
   const ehConstraint = (v: string) => DLL_CONSTRAINT_RE.test(v) && /\d/.test(v);
 
-  // O PRIMEIRO GUID é o do próprio mod: ModGuid abre a lista de campos em todos
-  // os 29 mods medidos. Os demais são dependência ou incompatibilidade.
-  const primeiroGuid = janela.findIndex(ehGuid);
-  const guid = primeiroGuid >= 0 ? janela[primeiroGuid] : undefined;
+  // Onde está o GUID do próprio mod. Os valores seguem a ordem dos rótulos, e
+  // na grande maioria ModGuid abre a lista: aí o PRIMEIRO GUID é o do mod e os
+  // demais são dependência ou incompatibilidade.
+  //
+  // Mas há mod que declara ModGuid DEPOIS de Url/License (caso real: Hood's
+  // Gambler Trader 2.0.1, relato do jsheppard). O corte acima para no link, e
+  // "o primeiro GUID" virava a DEPENDÊNCIA (com.wtt.contentbackport): o app
+  // passava a tratar o Gambler Trader como o Content Backport, e a checagem de
+  // atualização instalava um mod no lugar do outro. Quando os rótulos dizem que
+  // o GUID vem depois do link, ele é lido logo depois do corte.
+  const iRotGuid = rotulos.indexOf("ModGuid");
+  const guidDepoisDoLink =
+    iRotGuid >= 0 &&
+    ["Url", "License"].some((r) => {
+      const k = rotulos.indexOf(r);
+      return k >= 0 && k < iRotGuid;
+    });
+  let guid: string | undefined;
+  let primeiroGuid = -1;
+  if (guidDepoisDoLink) {
+    // Depois do corte: pula o próprio link/licença e pega o primeiro GUID logo ali.
+    const inicio = fim >= 0 ? fim : janela.length;
+    guid = bruta.slice(inicio, inicio + 4).find(ehGuid);
+  }
+  if (!guid) {
+    primeiroGuid = janela.findIndex(ehGuid);
+    guid = primeiroGuid >= 0 ? janela[primeiroGuid] : undefined;
+  }
 
   const version = janela.find(ehVersao);
   // A primeira constraint é o SptVersion; as seguintes pertencem a dependências.
@@ -695,7 +719,11 @@ function parseServerModMetadata(utf16: string[]): DllModMetadata | null {
   const declarouIncompat = rotulos.includes("Incompatibilities");
   const dependencies: ModDependency[] = [];
   const incompatibilities: string[] = [];
-  for (let k = primeiroGuid + 1; k >= 1 && k < janela.length; k++) {
+  // Com o GUID do mod fora da janela (depois do link), toda a janela é
+  // dependência/incompatibilidade: começa do zero.
+  // Sem GUID nenhum, não há âncora: nada é classificado (como antes).
+  const inicioDeps = guidDepoisDoLink && primeiroGuid === -1 ? 0 : primeiroGuid >= 0 ? primeiroGuid + 1 : -1;
+  for (let k = inicioDeps; k >= 0 && k < janela.length; k++) {
     const valor = janela[k];
     if (!ehGuid(valor)) continue;
     const seguinte = janela[k + 1];
