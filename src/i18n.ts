@@ -3974,6 +3974,11 @@ const BACKEND_MESSAGE_RULES: BackendMessageRule[] = [
   { pattern: /^The launcher is already running\.$/, pt: () => "O launcher já está aberto." },
   { pattern: /^Starting the SPT server\.\.\.$/, pt: () => "Iniciando o servidor do SPT..." },
   { pattern: /^Starting the SPT launcher\.\.\.$/, pt: () => "Abrindo o launcher do SPT..." },
+  {
+    pattern: /^Couldn't start (.+?): Wine isn't installed\. Start it from your launcher \(Steam\/Lutris\/Bottles\), or install the native Linux build of SPT\.$/,
+    pt: (m) =>
+      `Não foi possível iniciar ${m[1]}: o Wine não está instalado. Abra pelo seu launcher (Steam/Lutris/Bottles) ou instale o build nativo de Linux do SPT.`
+  },
   { pattern: /^Couldn't start (.+?): (.+)$/, pt: (m) => `Não foi possível iniciar ${m[1]}: ${m[2]}` },
   { pattern: /^Invalid target\.$/, pt: () => "Alvo inválido." },
   { pattern: /^Invalid mod\.$/, pt: () => "Mod inválido." },

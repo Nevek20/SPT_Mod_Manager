@@ -1,4 +1,5 @@
 import fs from "fs";
+import os from "os";
 import { DownloadCache } from "./downloadCache";
 import { QueueError, type QueueTask } from "./downloadQueue";
 import path from "path";
@@ -99,6 +100,15 @@ export function detectSptSemver(sptPath: string, serverRoot?: string): string | 
     if (!root) continue;
     for (const exe of SERVER_EXE_CANDIDATES) {
       const version = readExeProductVersion(path.join(root, exe));
+      if (version) return version;
+    }
+  }
+  // Servidor nativo de Linux: o executável é ELF, sem bloco de versão do
+  // Windows. Os assemblies .NET ao lado dele têm.
+  for (const root of [serverRoot, sptPath]) {
+    if (!root) continue;
+    for (const dll of SERVER_VERSION_DLLS) {
+      const version = readExeProductVersion(path.join(root, dll));
       if (version) return version;
     }
   }
@@ -216,8 +226,29 @@ export function detectArchiveFormat(archivePath: string): ArchiveFormat | "html"
 // evita chegar perto do teto por causa de overhead interno.
 const LARGE_ARCHIVE_THRESHOLD_BYTES = 1_500_000_000;
 
+let sevenZipExecutavel: string | undefined;
+
 function sevenZipBinary(): string {
-  return resolveUnpackedBinaryPath(path7za);
+  const original = resolveUnpackedBinaryPath(path7za);
+  if (process.platform === "win32") return original;
+  if (sevenZipExecutavel) return sevenZipExecutavel;
+  // Linux: o 7za pode chegar sem permissão de execução (pacote montado no
+  // Windows, que não guarda esse bit), e dentro do AppImage o arquivo é só
+  // leitura. Nesse caso usa uma cópia executável na pasta temporária.
+  try {
+    fs.accessSync(original, fs.constants.X_OK);
+    sevenZipExecutavel = original;
+  } catch {
+    try {
+      const copia = path.join(os.tmpdir(), "spt-mod-manager-7za");
+      fs.copyFileSync(original, copia);
+      fs.chmodSync(copia, 0o755);
+      sevenZipExecutavel = copia;
+    } catch {
+      return original;
+    }
+  }
+  return sevenZipExecutavel;
 }
 
 /** O 7za.exe está onde deveria? Falta quando o app roda de dentro de um .zip/.rar sem extrair. */
@@ -961,7 +992,13 @@ export function resolveModPath(
   );
   return path.join(dir, mod.id);
 }
-const SERVER_EXE_CANDIDATES = ["SPT.Server.exe", "Aki.Server.exe"];
+// SPT 4 também sai com build nativo de Linux (SPT.Server.Linux / SPT.Launcher.Linux).
+// No Linux o nativo vem primeiro: o .exe ali só roda pelo Wine.
+const SERVER_EXE_WINDOWS = ["SPT.Server.exe", "Aki.Server.exe"];
+const SERVER_EXE_LINUX = ["SPT.Server.Linux"];
+const SERVER_EXE_CANDIDATES = [...SERVER_EXE_WINDOWS, ...SERVER_EXE_LINUX];
+/** Fonte da versão do SPT quando não há .exe (servidor nativo de Linux): os assemblies .NET têm o mesmo bloco de versão. */
+const SERVER_VERSION_DLLS = ["SPT.Server.dll", "SPTarkov.Server.dll", "SPTarkov.Server.Core.dll"];
 const CLIENT_EXE_CANDIDATES = ["EscapeFromTarkov.exe"];
 
 function hasClientMarkers(dir: string): boolean {
@@ -969,7 +1006,13 @@ function hasClientMarkers(dir: string): boolean {
 }
 
 /** Prova FORTE de raiz do servidor: o executável dele. */
-const LAUNCHER_EXE_CANDIDATES = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
+const LAUNCHER_EXE_WINDOWS = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
+const LAUNCHER_EXE_LINUX = ["SPT.Launcher.Linux"];
+
+function candidatosPorPlataforma(alvo: "server" | "launcher", plataforma: NodeJS.Platform): string[] {
+  const [win, linux] = alvo === "server" ? [SERVER_EXE_WINDOWS, SERVER_EXE_LINUX] : [LAUNCHER_EXE_WINDOWS, LAUNCHER_EXE_LINUX];
+  return plataforma === "win32" ? win : [...linux, ...win];
+}
 
 /**
  * Onde está o executável do servidor ou do launcher desta instância.
@@ -978,8 +1021,14 @@ const LAUNCHER_EXE_CANDIDATES = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
  * conforme a versão e o jeito de instalar: raiz do jogo, raiz do servidor ou uma
  * subpasta direta da raiz do jogo. Procura nessa ordem e devolve o primeiro.
  */
-export function findSptExecutable(clientRoot: string, serverRoot: string, alvo: "server" | "launcher"): string | null {
-  const nomes = alvo === "server" ? SERVER_EXE_CANDIDATES : LAUNCHER_EXE_CANDIDATES;
+export function findSptExecutable(
+  clientRoot: string,
+  serverRoot: string,
+  alvo: "server" | "launcher",
+  plataforma: NodeJS.Platform = process.platform
+): string | null {
+  // No Windows o build de Linux nunca serve: nem procura.
+  const nomes = candidatosPorPlataforma(alvo, plataforma);
   const pastas = alvo === "server" ? [serverRoot, clientRoot] : [clientRoot, serverRoot];
   try {
     for (const entrada of fs.readdirSync(clientRoot, { withFileTypes: true })) {

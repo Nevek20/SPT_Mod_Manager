@@ -886,7 +886,7 @@ ipcMain.handle("launch-spt", async (_event, alvo: unknown) => {
     return { success: false, message: alvo === "server" ? "The server is already running." : "The launcher is already running." };
   }
   try {
-    await iniciarExecutavel(exe);
+    await iniciarExecutavel(exe, { console: alvo === "server" });
     return { success: true, message: alvo === "server" ? "Starting the SPT server..." : "Starting the SPT launcher..." };
   } catch (err) {
     return { success: false, message: `Couldn't start ${path.basename(exe)}: ${err instanceof Error ? err.message : String(err)}` };
