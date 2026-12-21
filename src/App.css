@@ -3316,6 +3316,51 @@ details.upd-section > summary:hover {
   color: var(--accent);
 }
 
+/* ---- Topo fixo ao rolar ----
+   Cabeçalho (Servidor, Launcher, instalar...) gruda no topo; busca + filtros
+   grudam logo abaixo dele (--header-h vem medido do App). O fundo opaco esconde
+   a lista que passa por baixo. z-index abaixo do menu ⋮ das linhas (50), da
+   barra de seleção (880) e das modais (1000). */
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--bg);
+  padding-top: 12px;
+  margin-top: -12px;
+}
+
+.sticky-filters {
+  position: sticky;
+  top: var(--header-h, 0px);
+  z-index: 39;
+  background: var(--bg);
+  padding-top: 10px;
+  margin-top: -10px;
+  padding-bottom: 6px;
+  margin-bottom: 12px;
+}
+
+.sticky-filters .filter-bar {
+  margin-bottom: 0;
+}
+
+.sticky-filters.is-stuck {
+  box-shadow: 0 10px 12px -12px rgba(0, 0, 0, 0.45);
+}
+
+/* Janela baixa: o topo fixo comeria a lista. Volta a rolar junto. */
+@media (max-height: 700px) {
+  .app-header,
+  .sticky-filters {
+    position: static;
+  }
+}
+
+.sticky-filters .search-bar {
+  margin-bottom: 10px;
+}
+
 /* Abas Mods | Addons na janela de busca. */
 .browse-tabs {
   margin: 4px 0 10px;

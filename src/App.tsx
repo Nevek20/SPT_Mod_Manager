@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo, useRef, Fragment, createContext, useContext, type DragEvent, type ReactNode, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef, Fragment, createContext, useContext, type DragEvent, type ReactNode, type MouseEvent as ReactMouseEvent, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { buildModTree, type ModTreeNode } from "./modTree";
 import type { ModSourceInfo } from "./types";
@@ -1869,6 +1869,29 @@ export default function App() {
     await refreshMods();
   }
 
+  // ---- Topo fixo ao rolar (pedido do Tannheuser) ----
+  // O cabeçalho gruda no topo e a busca + filtros grudam logo abaixo dele. A
+  // altura do cabeçalho muda (botões quebram linha em janela estreita), então é
+  // medida e vira a variável --header-h que posiciona os filtros.
+  const cabecalhoRef = useRef<HTMLElement | null>(null);
+  const [alturaCabecalho, setAlturaCabecalho] = useState(0);
+  const [rolou, setRolou] = useState(false);
+  useEffect(() => {
+    const el = cabecalhoRef.current;
+    if (!el) return;
+    const medir = () => setAlturaCabecalho(el.getBoundingClientRect().height);
+    medir();
+    const ro = new ResizeObserver(medir);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+  useEffect(() => {
+    const aoRolar = () => setRolou(window.scrollY > 8);
+    aoRolar();
+    window.addEventListener("scroll", aoRolar, { passive: true });
+    return () => window.removeEventListener("scroll", aoRolar);
+  }, []);
+
   // ---- Addons (ver electron/addons.ts) ----
   // Buscados sozinhos quando o conjunto de mods do catálogo muda: uma requisição
   // por lote de 40 mods. Falha aqui é silenciosa; addon é extra, não pode atrapalhar.
@@ -3056,6 +3079,7 @@ export default function App() {
       ) : (
         <div
           className="app"
+          style={{ "--header-h": `${alturaCabecalho}px` } as CSSProperties}
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
@@ -3066,7 +3090,7 @@ export default function App() {
               <div className="drop-overlay-box">{t("dropOverlay.text")}</div>
             </div>
           )}
-          <header>
+          <header ref={cabecalhoRef} className={`app-header ${rolou ? "is-stuck" : ""}`}>
             <div>
               <h1>SPT Mod Manager</h1>
             </div>
@@ -3209,6 +3233,7 @@ export default function App() {
             </div>
           )}
 
+          <div className={`sticky-filters ${rolou ? "is-stuck" : ""}`}>
           <input
             className="search-bar"
             type="text"
@@ -3315,6 +3340,7 @@ export default function App() {
                   : t("filters.forgeChecking")
                 : t("filters.forgeCheckButton")}
             </button>
+          </div>
           </div>
 
           {forgeCheckedAt && (
