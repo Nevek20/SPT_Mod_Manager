@@ -156,6 +156,8 @@ export interface ForgeUpdateCheckResult {
   infoOnly: ForgeUpdateItem[];
   unmatched: string[];
   skippedByBudget?: string[];
+  /** Pastas do mesmo tipo apontando pro mesmo mod: ficam fora da comparação. */
+  duplicates?: { guid: string; mods: { name: string; version?: string }[] }[];
 }
 
 export interface ForgeSptVersion {
@@ -271,7 +273,7 @@ export interface ModManagerAPI {
   getForgeCache: () => Promise<{ statusCache: ForgeStatusCacheEntry[] | null; checkedAt: string | null }>;
   setForgeCache: (statusCache: ForgeStatusCacheEntry[]) => Promise<void>;
   checkForgeUpdates: (
-    mods: { name: string; originalName: string; version?: string; guid?: string }[],
+    mods: { name: string; originalName: string; version?: string; guid?: string; type?: string }[],
     sptVersion: string
   ) => Promise<{ success: boolean; result?: ForgeUpdateCheckResult; message?: string }>;
   searchForgeMods: (params: {

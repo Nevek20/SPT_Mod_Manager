@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld("modManagerAPI", {
   getForgeCache: () => ipcRenderer.invoke("get-forge-cache"),
   setForgeCache: (statusCache: { name: string; status: string; version?: string }[]) =>
     ipcRenderer.invoke("set-forge-cache", statusCache),
-  checkForgeUpdates: (mods: { name: string; originalName: string; version?: string; guid?: string }[], sptVersion: string) =>
+  checkForgeUpdates: (mods: { name: string; originalName: string; version?: string; guid?: string; type?: string }[], sptVersion: string) =>
     ipcRenderer.invoke("check-forge-updates", mods, sptVersion),
   searchForgeMods: (params: { query?: string; categorySlug?: string; sptVersionConstraint?: string; markVersion?: string; perPage?: number; sort?: string; page?: number; fikaOnly?: boolean }) =>
     ipcRenderer.invoke("search-forge-mods", params),

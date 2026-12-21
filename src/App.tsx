@@ -1981,7 +1981,7 @@ export default function App() {
     }
     setCheckingForgeUpdates(true);
     setForgeError(null);
-    const payload = mods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid }));
+    const payload = mods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid, type: m.type }));
     const response = await window.modManagerAPI.checkForgeUpdates(payload, sptVersionInput.trim());
     setCheckingForgeUpdates(false);
     setForgeProgress(null);
@@ -2023,7 +2023,7 @@ export default function App() {
     const newMods = updatedMods.filter((m) => !previousKeys.has(selectionKey(m)));
     if (newMods.length === 0) return;
 
-    const payload = newMods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid }));
+    const payload = newMods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid, type: m.type }));
     const response = await window.modManagerAPI.checkForgeUpdates(payload, sptVersionInput.trim());
     if (!response.success || !response.result) return;
 
@@ -3076,6 +3076,7 @@ export default function App() {
             // ("Atualizar todos"), e o que não pede ação fica recolhido.
             const pendentes = forgeResult.updates.filter((u) => u.downloadLink && !atualizadosNoPainel.has(u.name));
             const nada =
+              (forgeResult.duplicates?.length ?? 0) === 0 &&
               forgeResult.updates.length === 0 &&
               forgeResult.blocked.length === 0 &&
               forgeResult.incompatible.length === 0 &&
@@ -3194,6 +3195,32 @@ export default function App() {
                           </li>
                         );
                       })}
+                    </ul>
+                  </details>
+                )}
+
+                {(forgeResult.duplicates?.length ?? 0) > 0 && (
+                  // Aberta por padrão: diferente das outras seções recolhidas, esta
+                  // pede ação. Enquanto houver duas pastas do mesmo mod, a checagem
+                  // não sabe qual atualizar e deixa as duas de fora.
+                  <details className="upd-section" open>
+                    <summary className="upd-section-head">
+                      {t("forge.sectionDuplicates")} <span className="upd-count">{forgeResult.duplicates!.length}</span>
+                      <span className="upd-section-hint">{t("forge.sectionDuplicatesHint")}</span>
+                    </summary>
+                    <ul className="upd-list">
+                      {forgeResult.duplicates!.map((d) => (
+                        <li key={`dup-${d.guid}`} className="upd-row">
+                          <div className="upd-name">
+                            <span>{d.mods.map((m) => m.name).join(" + ")}</span>
+                            <span className="upd-sub">{d.guid}</span>
+                          </div>
+                          <div className="upd-versions">
+                            <span className="upd-from">{d.mods.map((m) => m.version ?? "?").join(" / ")}</span>
+                          </div>
+                          <div className="upd-actions" />
+                        </li>
+                      ))}
                     </ul>
                   </details>
                 )}

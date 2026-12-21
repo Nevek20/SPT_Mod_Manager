@@ -495,6 +495,8 @@ const pt: Dict = {
   "modlist.setVersionTitle": "Para mod que o app reconhece no catálogo, mas que não informa a versão. Não mexe no vínculo com a página.",
   "version.title": "Versão instalada de \"{name}\"",
   "version.hint": "Ex.: 1.2.3. Deixe vazio para voltar a usar a versão que o mod informa. Ao atualizar pelo app, a versão nova passa a valer sozinha.",
+  "forge.sectionDuplicates": "Mesmo mod em mais de uma pasta",
+  "forge.sectionDuplicatesHint": "a checagem não sabe qual atualizar; remova a pasta que sobrou",
 };
 
 const en: Dict = {
@@ -949,6 +951,8 @@ const en: Dict = {
   "modlist.setVersionTitle": "For mods the app recognizes in the catalogue but that don't report their version. Doesn't change the mod page link.",
   "version.title": "Installed version of \"{name}\"",
   "version.hint": "E.g. 1.2.3. Leave empty to go back to the version the mod reports. Updating through the app replaces it with the new version automatically.",
+  "forge.sectionDuplicates": "Same mod in more than one folder",
+  "forge.sectionDuplicatesHint": "the check can't tell which one to update; remove the leftover folder",
 };
 
 /**
@@ -1389,6 +1393,8 @@ const zh: Dict = {
   "modlist.setVersionTitle": "用于应用能在目录中识别、但未提供版本号的模组。不影响模组页面关联。",
   "version.title": "“{name}”的已安装版本",
   "version.hint": "例如 1.2.3。留空则恢复使用模组自身提供的版本。通过应用更新后会自动使用新版本。",
+  "forge.sectionDuplicates": "同一模组位于多个文件夹",
+  "forge.sectionDuplicatesHint": "检查无法判断该更新哪一个；请删除多余的文件夹",
 };
 
 const ru: Dict = {
@@ -1819,6 +1825,8 @@ const ru: Dict = {
   "modlist.setVersionTitle": "Для модов, которые приложение находит в каталоге, но которые не сообщают версию. Привязку к странице не меняет.",
   "version.title": "Установленная версия «{name}»",
   "version.hint": "Например, 1.2.3. Оставьте пустым, чтобы снова использовать версию, которую сообщает мод. При обновлении через приложение новая версия подставится сама.",
+  "forge.sectionDuplicates": "Один мод в нескольких папках",
+  "forge.sectionDuplicatesHint": "проверка не знает, какой обновлять; удалите лишнюю папку",
 };
 
 const fr: Dict = {
@@ -2249,6 +2257,8 @@ const fr: Dict = {
   "modlist.setVersionTitle": "Pour les mods que l'application reconnaît dans le catalogue mais qui n'indiquent pas leur version. Ne change pas le lien vers la page.",
   "version.title": "Version installée de « {name} »",
   "version.hint": "Ex. 1.2.3. Laissez vide pour revenir à la version indiquée par le mod. Une mise à jour via l'application la remplace automatiquement.",
+  "forge.sectionDuplicates": "Même mod dans plusieurs dossiers",
+  "forge.sectionDuplicatesHint": "la vérification ne sait pas lequel mettre à jour ; supprimez le dossier en trop",
 };
 
 const ja: Dict = {
@@ -2679,6 +2689,8 @@ const ja: Dict = {
   "modlist.setVersionTitle": "カタログでは認識できるのにバージョンを示さないMOD向けです。MODページへのリンクは変わりません。",
   "version.title": "「{name}」のインストール済みバージョン",
   "version.hint": "例：1.2.3。空にするとMODが示すバージョンに戻ります。アプリで更新すると新しいバージョンに自動で置き換わります。",
+  "forge.sectionDuplicates": "同じMODが複数のフォルダーにあります",
+  "forge.sectionDuplicatesHint": "どちらを更新すべきか判断できません。残ったフォルダーを削除してください",
 };
 
 const de: Dict = {
@@ -3109,6 +3121,8 @@ const de: Dict = {
   "modlist.setVersionTitle": "Für Mods, die die App im Katalog erkennt, die aber keine Version angeben. Ändert die Verknüpfung zur Mod-Seite nicht.",
   "version.title": "Installierte Version von „{name}“",
   "version.hint": "Z. B. 1.2.3. Leer lassen, um wieder die Version des Mods zu verwenden. Ein Update über die App ersetzt sie automatisch durch die neue Version.",
+  "forge.sectionDuplicates": "Derselbe Mod in mehreren Ordnern",
+  "forge.sectionDuplicatesHint": "die Prüfung weiß nicht, welchen sie aktualisieren soll; entferne den übrigen Ordner",
 };
 
 export const DICTIONARIES: Record<Lang, Dict> = { "pt-BR": pt, en, "zh-CN": zh, ru, fr, ja, de };

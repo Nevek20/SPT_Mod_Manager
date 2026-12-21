@@ -451,7 +451,7 @@ ipcMain.handle(
   }
 );
 
-ipcMain.handle("check-forge-updates", async (_event, mods: { name: string; originalName: string; version?: string; guid?: string }[], sptVersion: string) => {
+ipcMain.handle("check-forge-updates", async (_event, mods: { name: string; originalName: string; version?: string; guid?: string; type?: string }[], sptVersion: string) => {
   try {
     const result = await checkForgeUpdates(
       mods,

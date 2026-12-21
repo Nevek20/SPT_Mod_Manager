@@ -2849,6 +2849,11 @@ export interface BlockingMod {
   constraint?: string;
 }
 
+export interface ForgeDuplicate {
+  guid: string;
+  mods: { name: string; version?: string }[];
+}
+
 export interface ForgeUpdateCheckResult {
   sptVersionUsed: string;
   updates: ForgeUpdateItem[];
@@ -2856,6 +2861,8 @@ export interface ForgeUpdateCheckResult {
   upToDate: ForgeUpdateItem[];
   incompatible: ForgeUpdateItem[];
   infoOnly: ForgeUpdateItem[];
+  /** Pastas do mesmo tipo que apontam pro mesmo mod: ficam fora da comparação. */
+  duplicates?: ForgeDuplicate[];
   unmatched: string[];
   skippedByBudget?: string[]; // não consultados: o orçamento de requisições acabou antes
 }
@@ -4556,7 +4563,7 @@ export async function findForgeDownloadForName(
 }
 
 export async function checkForgeUpdates(
-  mods: { name: string; originalName: string; version?: string; guid?: string }[],
+  mods: { name: string; originalName: string; version?: string; guid?: string; type?: string }[],
   sptVersion: string,
   onProgress?: (done: number, total: number) => void,
   cacheRoot?: string
@@ -4571,6 +4578,7 @@ export async function checkForgeUpdates(
   const unmatched: string[] = [];
   const skippedByBudget: string[] = [];
   const infoOnly: ForgeUpdateItem[] = [];
+  const comVersao: { mod: (typeof mods)[number]; identifier: string }[] = [];
 
   // Resolve TODOS os mods de uma vez (poucas requisições em lote), em vez de uma
   // requisição por mod com pausa entre elas — muito mais rápido e com muito mais
@@ -4598,9 +4606,9 @@ export async function checkForgeUpdates(
       continue;
     }
     if (mod.version) {
-      // Tem versão local — entra na comparação de verdade contra o Forge.
-      pairs.push(`${info.identifier}:${mod.version}`);
-      nameByIdentifier.set(info.identifier, mod.name);
+      // Tem versão local — entra na comparação de verdade contra o Forge. A
+      // decisão final fica pro passo abaixo, que separa pastas duplicadas.
+      comVersao.push({ mod, identifier: info.identifier });
     } else if (info.latestVersion) {
       // Sem versão local pra comparar (ex: mod só de .dll, sem package.json) —
       // mostra a versão mais recente conhecida como informação, sem alegar
@@ -4608,6 +4616,39 @@ export async function checkForgeUpdates(
       infoOnly.push({ name: mod.name, recommendedVersion: info.latestVersion, reason: "no_local_version" });
     } else {
       unmatched.push(mod.name);
+    }
+  }
+
+  // Duas pastas do MESMO tipo apontando pro mesmo mod do catálogo. A consulta
+  // é por GUID, e com duas versões do mesmo GUID ficava valendo uma só, com o
+  // nome da outra: o relato do jsheppard ("atualizar WTT Armory de 2.0.5 pra
+  // 3.0.0" com a 3.0.0 instalada; uma sobra da 2.0.5 em outra pasta). Pior,
+  // atualizar instalava por cima da pasta errada. Essas saem da comparação e
+  // vão pra uma lista própria, até a pessoa resolver qual fica.
+  //
+  // Tipos diferentes (metade servidor + metade cliente do mesmo pacote) são
+  // legítimos e seguem como antes.
+  const porGuid = new Map<string, typeof comVersao>();
+  for (const c of comVersao) {
+    const lista = porGuid.get(c.identifier) ?? [];
+    lista.push(c);
+    porGuid.set(c.identifier, lista);
+  }
+  const duplicates: ForgeDuplicate[] = [];
+  for (const [identifier, lista] of porGuid) {
+    const porTipo = new Map<string, typeof comVersao>();
+    for (const c of lista) {
+      const tipo = c.mod.type ?? "?";
+      porTipo.set(tipo, [...(porTipo.get(tipo) ?? []), c]);
+    }
+    const repetidos = [...porTipo.values()].filter((g) => new Set(g.map((c) => c.mod.originalName)).size > 1).flat();
+    for (const c of lista) {
+      if (repetidos.includes(c)) continue;
+      pairs.push(`${identifier}:${c.mod.version}`);
+      nameByIdentifier.set(identifier, c.mod.name);
+    }
+    if (repetidos.length > 0) {
+      duplicates.push({ guid: identifier, mods: repetidos.map((c) => ({ name: c.mod.name, version: c.mod.version })) });
     }
   }
 
@@ -4619,7 +4660,8 @@ export async function checkForgeUpdates(
     incompatible: [],
     infoOnly,
     unmatched,
-    skippedByBudget
+    skippedByBudget,
+    duplicates
   };
   if (pairs.length === 0) return empty;
 
@@ -4765,7 +4807,8 @@ export async function checkForgeUpdates(
     ),
     infoOnly,
     unmatched,
-    skippedByBudget
+    skippedByBudget,
+    duplicates
   };
 }
 
