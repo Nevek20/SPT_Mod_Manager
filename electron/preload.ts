@@ -86,6 +86,13 @@ contextBridge.exposeInMainWorld("modManagerAPI", {
   checkInstallation: (rapida: boolean) => ipcRenderer.invoke("check-installation", rapida),
   repairProblems: (ids: string[]) => ipcRenderer.invoke("repair-problems", ids),
   testConnection: () => ipcRenderer.invoke("test-connection"),
+  fetchAddons: (pais: Record<number, string | undefined>) => ipcRenderer.invoke("fetch-addons", pais),
+  listInstalledAddons: () => ipcRenderer.invoke("list-installed-addons"),
+  browseAddons: (params: { query?: string; page?: number; modIds?: number[]; perPage?: number }, pais: Record<number, string | undefined>) =>
+    ipcRenderer.invoke("browse-addons", params, pais),
+  installAddon: (info: { addonId: number; name: string; version: string; link: string; modId?: number }) =>
+    ipcRenderer.invoke("install-addon", info),
+  uninstallAddon: (addonId: number) => ipcRenderer.invoke("uninstall-addon", addonId),
   listQuarantine: () => ipcRenderer.invoke("list-quarantine"),
   restoreQuarantine: (id: string) => ipcRenderer.invoke("restore-quarantine", id),
   emptyQuarantine: (id?: string) => ipcRenderer.invoke("empty-quarantine", id),

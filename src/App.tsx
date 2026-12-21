@@ -29,7 +29,7 @@ import {
   forgeIdOf
 } from "./modCategories";
 import { dependentesAfetados } from "./dependents";
-import type { CustomCategories, ModProfileSummary, ProfileSwitchResult, HealthProblem, QuarantineItem, ConnectionResult } from "./types";
+import type { CustomCategories, ModProfileSummary, ProfileSwitchResult, HealthProblem, QuarantineItem, ConnectionResult, CatalogAddon, CatalogAddonVersion, InstalledAddon, BrowseAddon } from "./types";
 import { CompatFilter, sptConstraintFor, minorLabel } from "./browseFilters";
 import {
   TEMAS,
@@ -1869,6 +1869,140 @@ export default function App() {
     await refreshMods();
   }
 
+  // ---- Addons (ver electron/addons.ts) ----
+  // Buscados sozinhos quando o conjunto de mods do catálogo muda: uma requisição
+  // por lote de 40 mods. Falha aqui é silenciosa; addon é extra, não pode atrapalhar.
+  const [addonsCatalogo, setAddonsCatalogo] = useState<CatalogAddon[]>([]);
+  const [addonsInstalados, setAddonsInstalados] = useState<InstalledAddon[]>([]);
+  // Addons moram na janela de busca, numa aba própria (pedido do TioEmir na 0.9.0).
+  const [browseModo, setBrowseModo] = useState<"mods" | "addons">("mods");
+  const [addonBusca, setAddonBusca] = useState("");
+  const [addonsSoMeus, setAddonsSoMeus] = useState(false);
+  const [addonFiltroMod, setAddonFiltroMod] = useState<number | undefined>(undefined);
+  const [addonResultados, setAddonResultados] = useState<BrowseAddon[]>([]);
+  const [addonPagina, setAddonPagina] = useState(1);
+  const [addonUltima, setAddonUltima] = useState(1);
+  const [addonCarregando, setAddonCarregando] = useState(false);
+  const [addonErro, setAddonErro] = useState<string | null>(null);
+  // Mesmos filtros locais da aba Mods: esconder o que já tem, e só o que serve.
+  const [addonEsconderInstalados, setAddonEsconderInstalados] = useState(false);
+  const [addonSoQueServem, setAddonSoQueServem] = useState(false);
+  // Versão escolhida no seletor de cada card (padrão: a recomendada).
+  const [addonVersao, setAddonVersao] = useState<Map<number, number>>(new Map());
+  const [instalandoAddon, setInstalandoAddon] = useState<number | null>(null);
+  const chaveAddons = useRef("");
+
+  const paisDosAddons = useMemo(() => {
+    const pais: Record<number, string | undefined> = {};
+    for (const m of mods) if (m.forgeModId && !(m.duplicateOnDisk && !m.enabled)) pais[m.forgeModId] ??= m.version;
+    return pais;
+  }, [mods]);
+
+  useEffect(() => {
+    if (!activeSourceKey) return;
+    const chave = `${activeSourceKey}|${Object.entries(paisDosAddons).map(([k, v]) => `${k}@${v ?? ""}`).sort().join(",")}`;
+    if (chave === chaveAddons.current) return;
+    chaveAddons.current = chave;
+    if (Object.keys(paisDosAddons).length === 0) {
+      setAddonsCatalogo([]);
+      void window.modManagerAPI.listInstalledAddons().then((l) => setAddonsInstalados(Array.isArray(l) ? l : [])).catch(() => {});
+      return;
+    }
+    void window.modManagerAPI
+      .fetchAddons(paisDosAddons)
+      .then((r) => {
+        if (chaveAddons.current !== chave) return;
+        if (r?.success && Array.isArray(r.addons)) setAddonsCatalogo(r.addons);
+        if (Array.isArray(r?.installed)) setAddonsInstalados(r.installed);
+      })
+      .catch(() => {});
+  }, [paisDosAddons, activeSourceKey]);
+
+  const addonsPorMod = useMemo(() => {
+    const mapa = new Map<number, number>();
+    for (const a of addonsCatalogo) mapa.set(a.modId, (mapa.get(a.modId) ?? 0) + 1);
+    return mapa;
+  }, [addonsCatalogo]);
+
+  async function buscarAddons(
+    pagina: number,
+    opcoes: { soMeus?: boolean; modId?: number | null; query?: string; filtroLocal?: boolean } = {}
+  ) {
+    const soMeus = opcoes.soMeus ?? addonsSoMeus;
+    const modId = opcoes.modId === null ? undefined : opcoes.modId ?? addonFiltroMod;
+    const query = opcoes.query ?? addonBusca;
+    const modIds = modId !== undefined ? [modId] : soMeus ? Object.keys(paisDosAddons).map(Number) : undefined;
+    // Igual à aba Mods: com filtro que esconde parte da página, pede a página maior.
+    const filtroLocal = opcoes.filtroLocal ?? (addonEsconderInstalados || addonSoQueServem);
+    setAddonCarregando(true);
+    setAddonErro(null);
+    try {
+      const r = await window.modManagerAPI.browseAddons(
+        { query: query.trim() || undefined, page: pagina, modIds, perPage: filtroLocal ? 50 : undefined },
+        paisDosAddons
+      );
+      if (!r?.success) {
+        setAddonErro(tMsg(r?.message ?? ""));
+        setAddonResultados([]);
+        return;
+      }
+      setAddonResultados(r.items);
+      // Escolhas de versão eram da busca anterior (mesma regra da aba Mods).
+      setAddonVersao(new Map());
+      setAddonPagina(r.page);
+      setAddonUltima(r.lastPage);
+    } catch (err) {
+      setAddonErro(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAddonCarregando(false);
+    }
+  }
+
+  /** Abre a janela de busca na aba Addons: de um mod (selo da lista) ou dos seus mods (botão). */
+  function abrirAddons(modId?: number) {
+    setBrowseOpen(true);
+    setBrowseModo("addons");
+    setAddonFiltroMod(modId);
+    setAddonsSoMeus(modId === undefined);
+    setAddonBusca("");
+    void buscarAddons(1, { soMeus: modId === undefined, modId: modId ?? null, query: "" });
+  }
+
+  async function instalarAddon(a: CatalogAddon, escolhida?: CatalogAddonVersion) {
+    const v = escolhida ?? a.recommended;
+    if (!v || instalandoAddon !== null) return;
+    if (v.fits === false) {
+      const pai = mods.find((m) => m.forgeModId === a.modId);
+      const ok = await confirmar(
+        t("addons.confirmMismatch", { name: a.name, parent: pai?.forgeName ?? pai?.name ?? "?", version: pai?.version ?? "?", constraint: v.constraint ?? "?" })
+      );
+      if (!ok) return;
+    }
+    setInstalandoAddon(a.id);
+    try {
+      const r = await window.modManagerAPI.installAddon({ addonId: a.id, name: a.name, version: v.version, link: v.link, modId: a.modId });
+      pushToast(tMsg(r.message), r.success, r.success ? undefined : r.message);
+      if (r.needsManual && a.detailUrl) void window.modManagerAPI.openReleasePage(a.detailUrl);
+      const lista = await window.modManagerAPI.listInstalledAddons();
+      setAddonsInstalados(Array.isArray(lista) ? lista : []);
+    } finally {
+      setInstalandoAddon(null);
+    }
+  }
+
+  async function removerAddon(addonId: number, nome: string) {
+    if (!(await confirmar(t("addons.confirmRemove", { name: nome })))) return;
+    setInstalandoAddon(addonId);
+    try {
+      const r = await window.modManagerAPI.uninstallAddon(addonId);
+      pushToast(tMsg(r.message), r.success, r.success ? undefined : r.message);
+      const lista = await window.modManagerAPI.listInstalledAddons();
+      setAddonsInstalados(Array.isArray(lista) ? lista : []);
+    } finally {
+      setInstalandoAddon(null);
+    }
+  }
+
   // ---- Verificar e reparar a instalação (ver electron/health.ts) ----
   // A checagem rápida roda ao abrir e só acende um selo discreto no resumo; a
   // completa (lê os DLLs) roda no botão. Consertar é sempre escolha da pessoa.
@@ -2263,6 +2397,7 @@ export default function App() {
 
   async function handleOpenBrowse() {
     setBrowseOpen(true);
+    setBrowseModo("mods");
     if (browseCategories.length === 0) {
       window.modManagerAPI.getForgeCategories().then(setBrowseCategories);
     }
@@ -2689,6 +2824,8 @@ export default function App() {
     onSetOpenMenuKey: setOpenMenuKey,
     disabled: mutating,
     forgeStatusByName,
+    addonsPorMod,
+    onOpenAddons: (modId: number) => abrirAddons(modId),
     t
   };
 
@@ -3136,6 +3273,11 @@ export default function App() {
 
             <span className="filter-separator" />
 
+            {(addonsCatalogo.length > 0 || addonsInstalados.length > 0) && (
+              <button onClick={() => abrirAddons()} title={t("addons.buttonTitle")}>
+                {t("addons.button", { count: addonsCatalogo.length })}
+              </button>
+            )}
             <button onClick={() => void verificarInstalacao()} disabled={verificandoSaude} title={t("health.checkTitle")}>
               {verificandoSaude ? t("health.checking") : t("health.check")}
             </button>
@@ -3748,9 +3890,261 @@ export default function App() {
         <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setBrowseOpen(false); }}>
           <div className="modal-box forge-browse-modal">
             <div className="modal-header">
-              <strong>{t("browse.title")}</strong>
+              <strong>{browseModo === "addons" ? t("browse.titleAddons") : t("browse.title")}</strong>
               <button onClick={() => setBrowseOpen(false)} title={t("common.close")}>✕</button>
             </div>
+
+            <div className="type-filter-bar browse-tabs" role="tablist">
+              <button
+                role="tab"
+                aria-selected={browseModo === "mods"}
+                className={`type-filter-chip ${browseModo === "mods" ? "active" : ""}`}
+                onClick={() => setBrowseModo("mods")}
+              >
+                {t("browse.tabMods")}
+              </button>
+              <button
+                role="tab"
+                aria-selected={browseModo === "addons"}
+                className={`type-filter-chip ${browseModo === "addons" ? "active" : ""}`}
+                onClick={() => {
+                  setBrowseModo("addons");
+                  if (addonResultados.length === 0 && !addonCarregando) void buscarAddons(1);
+                }}
+              >
+                {t("browse.tabAddons")}
+              </button>
+            </div>
+
+            {browseModo === "addons" && (() => {
+              const instaladoPorId = new Map(addonsInstalados.map((i) => [i.addonId, i]));
+              const nomeDoMod = (modId?: number) => {
+                const m = modId ? mods.find((x) => x.forgeModId === modId) : undefined;
+                return m ? m.forgeName ?? m.name : undefined;
+              };
+              const escopo = addonFiltroMod !== undefined ? `mod:${addonFiltroMod}` : addonsSoMeus ? "meus" : "todos";
+              const filtroLocal = addonEsconderInstalados || addonSoQueServem;
+              const visiveis = addonResultados
+                .filter((a) => !(addonEsconderInstalados && instaladoPorId.has(a.id)))
+                .filter((a) => !(addonSoQueServem && !(a.parentInstalled && a.fitsParent !== false)));
+              // Instalado que sumiu do catálogo ainda precisa do "Remover".
+              const orfaos =
+                addonsSoMeus && !addonBusca.trim() && addonFiltroMod === undefined
+                  ? addonsInstalados.filter((i) => !addonsCatalogo.some((a) => a.id === i.addonId))
+                  : [];
+              return (
+                <>
+                  <div className="forge-browse-controls">
+                    <input
+                      type="text"
+                      placeholder={t("addons.searchPlaceholder")}
+                      value={addonBusca}
+                      onChange={(e) => setAddonBusca(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") void buscarAddons(1); }}
+                    />
+                    <button onClick={() => void buscarAddons(1)} disabled={addonCarregando} className="primary">
+                      {addonCarregando ? t("browse.searching") : t("browse.searchButton")}
+                    </button>
+                    <div className="forge-browse-filters">
+                      {/* Mesmo formato da aba Mods: seletor pro escopo, caixas pros filtros locais. */}
+                      <select
+                        value={escopo}
+                        title={t("addons.scopeTitle")}
+                        disabled={addonCarregando}
+                        onChange={(e) => {
+                          const valor = e.target.value;
+                          if (valor.startsWith("mod:")) return;
+                          const meus = valor === "meus";
+                          setAddonsSoMeus(meus);
+                          setAddonFiltroMod(undefined);
+                          void buscarAddons(1, { soMeus: meus, modId: null });
+                        }}
+                      >
+                        <option value="todos">{t("addons.scopeAll")}</option>
+                        <option value="meus">{t("addons.mine")}</option>
+                        {addonFiltroMod !== undefined && (
+                          <option value={`mod:${addonFiltroMod}`}>{t("addons.forMod", { name: nomeDoMod(addonFiltroMod) ?? "?" })}</option>
+                        )}
+                      </select>
+                      <label className="forge-browse-checkbox" title={t("addons.hideInstalledTitle")}>
+                        <input
+                          type="checkbox"
+                          checked={addonEsconderInstalados}
+                          disabled={addonCarregando}
+                          onChange={(e) => {
+                            setAddonEsconderInstalados(e.target.checked);
+                            void buscarAddons(1, { filtroLocal: e.target.checked || addonSoQueServem });
+                          }}
+                        />
+                        {t("browse.hideInstalled")}
+                      </label>
+                      <label className="forge-browse-checkbox" title={t("addons.onlyFitsTitle")}>
+                        <input
+                          type="checkbox"
+                          checked={addonSoQueServem}
+                          disabled={addonCarregando}
+                          onChange={(e) => {
+                            setAddonSoQueServem(e.target.checked);
+                            void buscarAddons(1, { filtroLocal: e.target.checked || addonEsconderInstalados });
+                          }}
+                        />
+                        {t("addons.onlyFits")}
+                      </label>
+                    </div>
+                  </div>
+
+                  {addonErro && <p className="compare-note">{addonErro}</p>}
+                  {filtroLocal && !addonCarregando && addonResultados.length > 0 && visiveis.length === 0 && (
+                    <p className="compare-note">{t("addons.allHiddenOnPage")}</p>
+                  )}
+
+                  <div className="forge-browse-results">
+                    {!addonCarregando && addonResultados.length === 0 && !addonErro && (
+                      <p className="compare-note">{addonsSoMeus || addonFiltroMod !== undefined ? t("addons.none") : t("addons.noResults")}</p>
+                    )}
+                    {visiveis.map((a) => {
+                      const inst = instaladoPorId.get(a.id);
+                      const escolhidaId = addonVersao.get(a.id) ?? a.recommended?.id ?? a.versions[0]?.id;
+                      const v = a.versions.find((x) => x.id === escolhidaId) ?? a.recommended;
+                      const pai = a.parentName ?? nomeDoMod(a.modId);
+                      const ocupado = instalandoAddon !== null;
+                      return (
+                        <div key={a.id} className="forge-mod-card">
+                          <ForgeThumb src={a.thumbnail} />
+                          <div className="forge-mod-info">
+                            <div className="forge-mod-title-row">
+                              <a
+                                href={a.detailUrl}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  if (a.detailUrl) void window.modManagerAPI.openReleasePage(a.detailUrl);
+                                }}
+                                title={t("browse.viewOnForgeTitle")}
+                              >
+                                {a.name}
+                              </a>
+                              {/* O mod-pai fica no lugar da categoria da aba Mods. */}
+                              {pai && (
+                                <span className="meta-chip" title={t("addons.parentChipTitle", { name: pai })}>
+                                  {pai}
+                                </span>
+                              )}
+                              {!a.parentInstalled && (
+                                <span className="meta-chip forge-chip-incompatible" title={t("addons.openParentTitle")}>
+                                  {t("addons.parentMissing")}
+                                </span>
+                              )}
+                              {a.parentInstalled && v?.fits === false && (
+                                <span
+                                  className="meta-chip forge-chip-incompatible"
+                                  title={t("addons.notForParent", { version: paisDosAddons[a.modId] ?? "?", constraint: v.constraint ?? "?" })}
+                                >
+                                  {t("addons.notFitChip")}
+                                </span>
+                              )}
+                              {inst && (
+                                <span className="meta-chip forge-chip-installed" title={t("browse.installedTitle")}>
+                                  {t("browse.installedWithVersion", { version: inst.version })}
+                                </span>
+                              )}
+                            </div>
+                            {a.teaser && <p className="forge-mod-teaser">{a.teaser}</p>}
+                            <div className="forge-mod-meta">
+                              {a.author && <span>{t("browse.byAuthor", { author: a.author })}</span>}
+                              {a.downloads !== undefined && (
+                                <span>{a.downloads.toLocaleString(lang)} {t("browse.downloadsLabel")}</span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="forge-mod-install">
+                            {a.versions.length > 0 && v ? (
+                              <>
+                                <select
+                                  value={escolhidaId}
+                                  onChange={(e) => {
+                                    const id = Number(e.target.value);
+                                    setAddonVersao((antes) => new Map(antes).set(a.id, id));
+                                  }}
+                                  title={t("browse.chooseVersionTitle")}
+                                >
+                                  {a.versions.map((x) => (
+                                    <option key={x.id} value={x.id}>
+                                      {x.constraint ? t("addons.versionOption", { version: x.version, constraint: x.constraint }) : `v${x.version}`}
+                                    </option>
+                                  ))}
+                                </select>
+                                {!a.parentInstalled ? (
+                                  <button onClick={() => handleOpenModPage(a.modId)} title={t("addons.openParentTitle")}>
+                                    {t("addons.openParent")}
+                                  </button>
+                                ) : inst ? (
+                                  <div className="forge-mod-install-row">
+                                    <button className="primary" disabled={ocupado} onClick={() => void instalarAddon(a, v)}>
+                                      {instalandoAddon === a.id
+                                        ? t("browse.installing")
+                                        : inst.version === v.version
+                                          ? t("browse.reinstallButton")
+                                          : t("addons.update")}
+                                    </button>
+                                    <button className="addon-remove" disabled={ocupado} onClick={() => void removerAddon(a.id, a.name)}>
+                                      {t("addons.remove")}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button className="primary" disabled={ocupado} onClick={() => void instalarAddon(a, v)}>
+                                    {instalandoAddon === a.id ? t("browse.installing") : t("browse.installButton")}
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <span className="forge-mod-no-version">{t("browse.noVersionPublishedShort")}</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {orfaos.length > 0 && (
+                      <>
+                        <p className="compare-note">{t("addons.installedOther")}</p>
+                        {orfaos.map((i) => {
+                          const pai = nomeDoMod(i.modId);
+                          return (
+                            <div key={i.addonId} className="forge-mod-card">
+                              <ForgeThumb src={undefined} />
+                              <div className="forge-mod-info">
+                                <div className="forge-mod-title-row">
+                                  <span className="forge-mod-name-plain">{i.name}</span>
+                                  {pai && <span className="meta-chip">{pai}</span>}
+                                  <span className="meta-chip forge-chip-installed">{t("browse.installedWithVersion", { version: i.version })}</span>
+                                </div>
+                              </div>
+                              <div className="forge-mod-install">
+                                <button disabled={instalandoAddon !== null} onClick={() => void removerAddon(i.addonId, i.name)}>
+                                  {t("addons.remove")}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </>
+                    )}
+                  </div>
+
+                  {addonUltima > 1 && (
+                    <div className="forge-browse-pagination">
+                      <button onClick={() => void buscarAddons(addonPagina - 1)} disabled={addonPagina <= 1 || addonCarregando}>{t("browse.prevPage")}</button>
+                      <span>{t("browse.pageOf", { page: addonPagina, lastPage: addonUltima })}</span>
+                      <button onClick={() => void buscarAddons(addonPagina + 1)} disabled={addonPagina >= addonUltima || addonCarregando}>{t("browse.nextPage")}</button>
+                    </div>
+                  )}
+
+                  <p className="compare-note">{t("addons.note")}</p>
+                </>
+              );
+            })()}
+
+            {browseModo === "mods" && (
+            <>
 
             <div className="forge-browse-controls">
               <input
@@ -3992,6 +4386,8 @@ export default function App() {
             )}
 
             <p className="compare-note">{t("browse.installNote")}</p>
+            </>
+            )}
           </div>
         </div>
       )}
@@ -4671,6 +5067,8 @@ function ModList({
   onSetOpenMenuKey,
   disabled = false,
   forgeStatusByName,
+  addonsPorMod,
+  onOpenAddons,
   isExpanded,
   toggleExpanded,
   t
@@ -4706,6 +5104,9 @@ function ModList({
   onSetOpenMenuKey: (key: string | null) => void;
   disabled?: boolean;
   forgeStatusByName?: Map<string, ForgeStatusInfo>;
+  /** Id do mod na fonte -> quantos addons ele tem publicados. */
+  addonsPorMod?: Map<number, number>;
+  onOpenAddons?: (modId: number) => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }) {
   const [lastClickedIndex, setLastClickedIndex] = useState<number | null>(null);
@@ -4738,6 +5139,8 @@ function ModList({
         const isMenuOpen = openMenuKey === key;
         const forgeStatus = forgeStatusByName?.get(mod.name);
         const expanded = isExpanded(node);
+        const idNaFonte = node.parts.find((p) => p.forgeModId)?.forgeModId;
+        const qtdAddons = idNaFonte ? addonsPorMod?.get(idNaFonte) ?? 0 : 0;
         return (
           <Fragment key={node.key}>
           <li
@@ -4810,6 +5213,11 @@ function ModList({
                   <span className="meta-chip forge-chip-incompatible" title={t("modlist.duplicateTitle")}>
                     {t(mod.enabled ? "modlist.duplicateActive" : "modlist.duplicateDisabled")}
                   </span>
+                )}
+                {qtdAddons > 0 && onOpenAddons && (
+                  <button className="meta-chip addon-chip" onClick={() => onOpenAddons(idNaFonte!)} title={t("addons.chipTitle")}>
+                    {t("addons.chip", { count: qtdAddons })}
+                  </button>
                 )}
                 {mod.forgeLinkManual && (
                   <span className="meta-chip" title={t("modlist.linkedManuallyTitle")}>

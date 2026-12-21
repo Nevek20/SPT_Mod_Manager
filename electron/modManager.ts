@@ -255,7 +255,7 @@ function extractWithSevenZip(archivePath: string, destDir: string): Promise<void
 export const DAMAGED_ARCHIVE_MESSAGE =
   "The archive is damaged or incomplete, so it can't be opened. Download it again; if it keeps failing, the file on the mod page itself may be broken.";
 
-async function extractArchive(archivePath: string, destDir: string): Promise<void> {
+export async function extractArchive(archivePath: string, destDir: string): Promise<void> {
   const porExtensao = path.extname(archivePath).toLowerCase();
   const detectado = detectArchiveFormat(archivePath);
   if (detectado === "empty") throw new Error("The downloaded file is empty. Download it again.");
@@ -427,7 +427,7 @@ function isProtectedClientEntry(name: string): boolean {
  * Isso é diferente da proteção que já existia: aquela impede LISTAR e REMOVER o core;
  * esta impede SOBRESCREVER durante a instalação.
  */
-function isProtectedInstancePath(relPath: string): boolean {
+export function isProtectedInstancePath(relPath: string): boolean {
   const parts = relPath.replace(/\\/g, "/").toLowerCase().split("/").filter(Boolean);
   const pluginsAt = parts.findIndex((seg, i) => seg === "plugins" && parts[i - 1] === "bepinex");
   if (pluginsAt === -1) return false;
@@ -1307,7 +1307,7 @@ function removeManifestEntry(sptPath: string, id: string) {
 }
 
 /** Lista todo arquivo (recursivo) dentro de baseDir, com caminho relativo usando "/" sempre. */
-function listFilesRelative(baseDir: string, currentDir: string = baseDir): string[] {
+export function listFilesRelative(baseDir: string, currentDir: string = baseDir): string[] {
   let results: string[] = [];
   for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
     const full = path.join(currentDir, entry.name);
@@ -1909,7 +1909,7 @@ export async function installModFromArchive(
  * dentro deles pra raiz da extração. Assim o resto da lógica funciona sem saber que o
  * embrulho existiu. É tudo dentro da pasta temporária, então mover é barato.
  */
-function flattenWrapperDirs(mergeRoot: string): void {
+export function flattenWrapperDirs(mergeRoot: string): void {
   for (const entry of fs.readdirSync(mergeRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const lower = entry.name.toLowerCase();
@@ -5216,7 +5216,9 @@ export function criarTarefaDeDownload(
   serverRoot: string,
   downloadLink: string,
   suggestedName: string,
-  forgeInfo?: ForgeInstallInfo
+  forgeInfo?: ForgeInstallInfo,
+  /** Instalação própria (addons): recebe o arquivo baixado no lugar do instalador de mod. */
+  instalarArquivo?: (archivePath: string) => Promise<InstallResult>
 ): ForgeDownloadTask {
   const cache = cacheDownloads?.enabled ? cacheDownloads : null;
   const versao = forgeInfo?.version;
@@ -5408,7 +5410,9 @@ export function criarTarefaDeDownload(
   async function install(): Promise<InstallResult & { fromCache?: boolean }> {
     try {
       if (!baixado || !arquivoFinal) return { success: false, message: "Failed to download/install from Forge: nothing was downloaded." };
-      const result = await instalador(clientRoot, serverRoot, arquivoFinal, suggestedName, forgeInfo);
+      const result = instalarArquivo
+        ? await instalarArquivo(arquivoFinal)
+        : await instalador(clientRoot, serverRoot, arquivoFinal, suggestedName, forgeInfo);
       const instalou = result.success || !!result.needsConfirmation;
       if (cache && versao) {
         if (fromCache) {
@@ -5618,4 +5622,203 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateI
   } catch {
     return { updateAvailable: false, currentVersion };
   }
+}
+/* --------------------------------------------------------------------------
+ * Addons do catálogo (ver electron/addons.ts pra instalação).
+ * ------------------------------------------------------------------------ */
+export interface CatalogAddonVersion {
+  id: number;
+  version: string;
+  link: string;
+  /** Faixa de versão do mod-pai que esta versão do addon aceita. */
+  constraint?: string;
+  size?: number;
+  /** Serve na versão instalada do mod-pai? undefined = não dá pra saber (pai sem versão, addon desligado do pai, faixa ilegível). */
+  fits?: boolean;
+}
+
+export interface CatalogAddon {
+  id: number;
+  name: string;
+  teaser?: string;
+  thumbnail?: string;
+  detailUrl?: string;
+  modId: number;
+  /** Desligado do pai pelo autor: não depende mais de uma versão dele. */
+  detached: boolean;
+  downloads?: number;
+  author?: string;
+  versions: CatalogAddonVersion[];
+  /** Versão sugerida: a mais nova que aceita o pai instalado (ou a mais nova, se não dá pra saber). */
+  recommended?: CatalogAddonVersion;
+  /** false = nenhuma versão aceita o pai instalado; undefined = não dá pra saber. */
+  fitsParent?: boolean;
+}
+
+function lerAddon(a: any): CatalogAddon | null {
+  const id = Number(a?.id);
+  const modId = Number(a?.mod_id);
+  if (!Number.isInteger(id) || !Number.isInteger(modId) || typeof a?.name !== "string") return null;
+  const versions: CatalogAddonVersion[] = (Array.isArray(a.versions) ? a.versions : [])
+    .filter((v: any) => typeof v?.version === "string" && typeof v?.link === "string" && v.link)
+    .map((v: any) => ({
+      id: Number(v.id),
+      version: v.version,
+      link: v.link,
+      constraint: typeof v.mod_version_constraint === "string" && v.mod_version_constraint.trim() ? v.mod_version_constraint.trim() : undefined,
+      size: Number.isFinite(Number(v.content_length)) ? Number(v.content_length) : undefined
+    }));
+  // Mais nova primeiro: é a ordem do seletor de versão, igual ao de mods.
+  versions.sort((x, y) => compareVersionsLoose(y.version, x.version));
+  return {
+    id,
+    name: a.name,
+    teaser: typeof a.teaser === "string" ? a.teaser : undefined,
+    thumbnail: typeof a.thumbnail === "string" ? a.thumbnail : undefined,
+    detailUrl: typeof a.detail_url === "string" ? a.detail_url : undefined,
+    modId,
+    detached: !!a.is_detached,
+    downloads: Number.isFinite(Number(a.downloads)) ? Number(a.downloads) : undefined,
+    author: typeof a.owner?.name === "string" ? a.owner.name : undefined,
+    versions
+  };
+}
+
+/** Marca em cada versão se ela serve na versão instalada do pai. Exportado pra teste. */
+export function anotarVersoesAddon(addon: CatalogAddon, versaoPai?: string): CatalogAddon {
+  if (addon.detached || !versaoPai) return addon;
+  return {
+    ...addon,
+    versions: addon.versions.map((v) => {
+      if (!v.constraint) return { ...v, fits: true };
+      const r = satisfaz(v.constraint, versaoPai);
+      return r === null ? v : { ...v, fits: r };
+    })
+  };
+}
+
+/** Escolhe a versão do addon pra versão instalada do pai. Exportado pra teste. */
+export function escolherVersaoAddon(addon: CatalogAddon, versaoPai?: string): Pick<CatalogAddon, "recommended" | "fitsParent"> {
+  // A fonte devolve as versões da mais nova pra mais velha; não confiamos nisso.
+  const ordenadas = [...addon.versions].sort((a, b) => compareVersionsLoose(b.version, a.version));
+  if (ordenadas.length === 0) return {};
+  if (addon.detached || !versaoPai) return { recommended: ordenadas[0] };
+  let algumaLegivel = false;
+  for (const v of ordenadas) {
+    if (!v.constraint) return { recommended: v, fitsParent: true };
+    const r = satisfaz(v.constraint, versaoPai);
+    if (r === null) continue;
+    algumaLegivel = true;
+    if (r) return { recommended: v, fitsParent: true };
+  }
+  return algumaLegivel ? { recommended: ordenadas[0], fitsParent: false } : { recommended: ordenadas[0] };
+}
+
+function compareVersionsLoose(a: string, b: string): number {
+  const pa = a.split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = b.split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/**
+ * Addons publicados para os mods instalados. `pais` = id do mod na fonte ->
+ * versão instalada (pode faltar). Uma requisição por lote de 40 mods.
+ */
+export async function fetchAddonsForMods(pais: Record<number, string | undefined>): Promise<CatalogAddon[]> {
+  const ids = Object.keys(pais).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  const resultado: CatalogAddon[] = [];
+  for (let i = 0; i < ids.length; i += 40) {
+    const lote = ids.slice(i, i + 40);
+    let pagina = 1;
+    for (;;) {
+      const url = new URL(`${activeSource.apiBase}/addons`);
+      url.searchParams.set("filter[mod_id]", lote.join(","));
+      url.searchParams.set("include", "versions");
+      url.searchParams.set("per_page", "50");
+      url.searchParams.set("page", String(pagina));
+      const res = await forgeFetch(url.toString());
+      if (!res.ok) throw new Error(`${activeSource.label} responded HTTP ${res.status} listing addons.`);
+      const json: any = await lerJson(res, activeSource.label);
+      for (const a of Array.isArray(json?.data) ? json.data : []) {
+        const lido = lerAddon(a);
+        if (!lido || !lote.includes(lido.modId)) continue;
+        const addon = anotarVersoesAddon(lido, pais[lido.modId]);
+        resultado.push({ ...addon, ...escolherVersaoAddon(addon, pais[addon.modId]) });
+      }
+      const ultima = Number(json?.meta?.last_page) || 1;
+      if (pagina >= ultima || pagina >= 10) break;
+      pagina++;
+    }
+  }
+  return resultado;
+}
+
+/**
+ * Busca no catálogo de addons inteiro (aba de baixar mods, modo "Addons").
+ * A API aceita `sort` mas ignora: a ordem é sempre a dos mais novos. Por isso
+ * não há seletor de ordem. `pais` = mods instalados (id na fonte -> versão),
+ * pra escolher a versão certa do addon e saber se o pai está instalado.
+ */
+export async function browseAddons(
+  params: { query?: string; page?: number; modIds?: number[]; perPage?: number },
+  pais: Record<number, string | undefined>
+): Promise<{ items: (CatalogAddon & { parentName?: string; parentInstalled: boolean })[]; page: number; lastPage: number; total: number }> {
+  const url = new URL(`${activeSource.apiBase}/addons`);
+  url.searchParams.set("include", "versions");
+  // Página maior quando a interface vai esconder parte dela (filtro local), como
+  // na busca de mods: senão sobra pouca coisa depois de esconder.
+  url.searchParams.set("per_page", String(Math.min(50, Math.max(10, Math.floor(params.perPage ?? 20)))));
+  url.searchParams.set("page", String(Math.max(1, Math.floor(params.page ?? 1))));
+  const q = params.query?.trim();
+  if (q) url.searchParams.set("filter[name]", q.slice(0, 100));
+  // "Só dos meus mods" / addons de um mod: filtra pelo id do pai na própria API.
+  const filtroPais = (params.modIds ?? []).filter((n) => Number.isInteger(n) && n > 0).slice(0, 150);
+  if (params.modIds) {
+    if (filtroPais.length === 0) return { items: [], page: 1, lastPage: 1, total: 0 };
+    url.searchParams.set("filter[mod_id]", filtroPais.join(","));
+  }
+  const res = await forgeFetch(url.toString());
+  if (!res.ok) throw new Error(`${activeSource.label} responded HTTP ${res.status} listing addons.`);
+  const json: any = await lerJson(res, activeSource.label);
+  const addons = (Array.isArray(json?.data) ? json.data : []).map(lerAddon).filter((a: CatalogAddon | null): a is CatalogAddon => !!a);
+
+  // Nome do mod-pai: uma requisição pra página inteira.
+  const nomes = new Map<number, string>();
+  const ids = [...new Set(addons.map((a: CatalogAddon) => a.modId))];
+  if (ids.length > 0) {
+    try {
+      const u = new URL(`${activeSource.apiBase}/mods`);
+      u.searchParams.set("filter[id]", ids.join(","));
+      u.searchParams.set("fields", "id,name");
+      u.searchParams.set("per_page", "50");
+      const r = await forgeFetch(u.toString());
+      if (r.ok) {
+        const j: any = await lerJson(r, activeSource.label);
+        for (const m of Array.isArray(j?.data) ? j.data : []) {
+          if (Number.isInteger(Number(m?.id)) && typeof m?.name === "string") nomes.set(Number(m.id), m.name);
+        }
+      }
+    } catch {
+      // sem o nome do pai, o card mostra só o addon
+    }
+  }
+
+  return {
+    items: addons.map((lido: CatalogAddon) => {
+      const a = anotarVersoesAddon(lido, pais[lido.modId]);
+      return {
+        ...a,
+        ...escolherVersaoAddon(a, pais[a.modId]),
+        parentName: nomes.get(a.modId),
+        parentInstalled: a.modId in pais
+      };
+    }),
+    page: Number(json?.meta?.current_page) || 1,
+    lastPage: Number(json?.meta?.last_page) || 1,
+    total: Number(json?.meta?.total) || addons.length
+  };
 }

@@ -2,6 +2,7 @@ import { MOD_SOURCES, getSourceByKey } from "./sources";
 import { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, clipboard, net } from "electron";
 import { setHttpFetch, httpFetch } from "./http";
 import { testConnections, resumoTexto } from "./connection";
+import { installAddonFromArchive, uninstallAddon, listInstalledAddons } from "./addons";
 import path from "path";
 import os from "os";
 import fs from "fs";
@@ -30,6 +31,8 @@ import {
   searchForgeMods,
   getForgeCategories,
   criarTarefaDeDownload,
+  fetchAddonsForMods,
+  browseAddons,
   limparDownloadsInterrompidos,
   configureInstaller,
   findForgeDownloadForName,
@@ -1031,6 +1034,82 @@ ipcMain.handle("repair-problems", async (_event, ids: unknown) => {
     }
     return { success: failed === 0, done, failed, error };
   });
+});
+
+// ---- Addons ----
+ipcMain.handle("fetch-addons", async (_event, pais: unknown) => {
+  const sptPath = store.get("sptPath");
+  const installed = sptPath ? listInstalledAddons(sptPath) : [];
+  if (!pais || typeof pais !== "object") return { success: true, addons: [], installed };
+  const limpo: Record<number, string | undefined> = {};
+  for (const [k, v] of Object.entries(pais as Record<string, unknown>).slice(0, 2000)) {
+    const id = Number(k);
+    if (Number.isInteger(id) && id > 0) limpo[id] = typeof v === "string" ? v.slice(0, 40) : undefined;
+  }
+  try {
+    return { success: true, addons: await fetchAddonsForMods(limpo), installed };
+  } catch (err) {
+    return { success: false, addons: [], installed, message: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle("browse-addons", async (_event, params: unknown, pais: unknown) => {
+  const p = (params ?? {}) as { query?: unknown; page?: unknown; modIds?: unknown; perPage?: unknown };
+  const modIds = Array.isArray(p.modIds) ? p.modIds.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 150) : undefined;
+  const limpo: Record<number, string | undefined> = {};
+  if (pais && typeof pais === "object") {
+    for (const [k, v] of Object.entries(pais as Record<string, unknown>).slice(0, 2000)) {
+      const id = Number(k);
+      if (Number.isInteger(id) && id > 0) limpo[id] = typeof v === "string" ? v.slice(0, 40) : undefined;
+    }
+  }
+  try {
+    const r = await browseAddons({ query: typeof p.query === "string" ? p.query : undefined, page: Number(p.page) || 1, modIds, perPage: Number(p.perPage) || undefined }, limpo);
+    return { success: true, ...r };
+  } catch (err) {
+    return { success: false, items: [], page: 1, lastPage: 1, total: 0, message: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle("list-installed-addons", () => {
+  const sptPath = store.get("sptPath");
+  return sptPath ? listInstalledAddons(sptPath) : [];
+});
+
+ipcMain.handle("install-addon", async (_event, info: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return semInstancia();
+  const i = info as { addonId?: unknown; name?: unknown; version?: unknown; link?: unknown; modId?: unknown } | null;
+  if (!i || !Number.isInteger(i.addonId) || typeof i.name !== "string" || typeof i.version !== "string" || typeof i.link !== "string") {
+    return { success: false, message: "Invalid addon." };
+  }
+  // O link vem da interface: só baixa do site da fonte ativa (ele redireciona pro arquivo).
+  if (!i.link.startsWith(getModSource().siteUrl)) return { success: false, message: "Address is outside the active source." };
+  const dados = {
+    addonId: i.addonId as number,
+    name: i.name.slice(0, 200),
+    version: i.version.slice(0, 40),
+    modId: Number.isInteger(i.modId) ? (i.modId as number) : undefined
+  };
+  const serverRoot = getServerRoot()!;
+  return filaDownloads.exclusive(async () => {
+    const tarefa = criarTarefaDeDownload(sptPath, serverRoot, i.link as string, `addon-${dados.addonId}`, { version: dados.version }, (arquivo) =>
+      installAddonFromArchive(sptPath, serverRoot, arquivo, dados)
+    );
+    try {
+      await tarefa.download(AbortSignal.timeout(10 * 60 * 1000), () => {});
+    } catch (err) {
+      tarefa.discard();
+      return { success: false, message: `Couldn't download addon "${dados.name}": ${err instanceof Error ? err.message : String(err)}` };
+    }
+    return tarefa.install();
+  });
+});
+
+ipcMain.handle("uninstall-addon", (_event, addonId: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || !Number.isInteger(addonId)) return { success: false, message: "Invalid addon." };
+  return filaDownloads.exclusive(() => uninstallAddon(sptPath, getServerRoot()!, addonId as number));
 });
 
 ipcMain.handle("list-quarantine", () => {

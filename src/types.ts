@@ -72,6 +72,45 @@ export interface HealthProblem {
   hasFix: boolean;
 }
 
+/** Espelha electron/modManager.ts (CatalogAddon). */
+export interface CatalogAddonVersion {
+  id: number;
+  version: string;
+  link: string;
+  constraint?: string;
+  size?: number;
+  /** Serve na versão instalada do mod-pai? undefined = não dá pra saber. */
+  fits?: boolean;
+}
+
+export interface CatalogAddon {
+  id: number;
+  name: string;
+  teaser?: string;
+  thumbnail?: string;
+  detailUrl?: string;
+  modId: number;
+  detached: boolean;
+  downloads?: number;
+  author?: string;
+  versions: CatalogAddonVersion[];
+  recommended?: CatalogAddonVersion;
+  fitsParent?: boolean;
+}
+
+/** Addon na aba Addons da busca: com o nome do mod-pai e se ele está instalado. */
+export type BrowseAddon = CatalogAddon & { parentName?: string; parentInstalled: boolean };
+
+/** Espelha electron/addons.ts. */
+export interface InstalledAddon {
+  addonId: number;
+  name: string;
+  version: string;
+  modId?: number;
+  installedAt: string;
+  files: { side: "client" | "server"; rel: string; backup?: string }[];
+}
+
 /** Espelha electron/connection.ts. */
 export interface ConnectionResult {
   id: string;
@@ -380,6 +419,29 @@ export interface ModManagerAPI {
   checkInstallation: (rapida: boolean) => Promise<HealthProblem[]>;
   repairProblems: (ids: string[]) => Promise<{ success: boolean; done: number; failed: number; error?: string }>;
   testConnection: () => Promise<{ results: ConnectionResult[]; report: string }>;
+  fetchAddons: (
+    pais: Record<number, string | undefined>
+  ) => Promise<{ success: boolean; addons: CatalogAddon[]; installed: InstalledAddon[]; message?: string }>;
+  listInstalledAddons: () => Promise<InstalledAddon[]>;
+  browseAddons: (
+    params: { query?: string; page?: number; modIds?: number[]; perPage?: number },
+    pais: Record<number, string | undefined>
+  ) => Promise<{
+    success: boolean;
+    items: (CatalogAddon & { parentName?: string; parentInstalled: boolean })[];
+    page: number;
+    lastPage: number;
+    total: number;
+    message?: string;
+  }>;
+  installAddon: (info: {
+    addonId: number;
+    name: string;
+    version: string;
+    link: string;
+    modId?: number;
+  }) => Promise<{ success: boolean; message: string; needsManual?: boolean }>;
+  uninstallAddon: (addonId: number) => Promise<{ success: boolean; message: string }>;
   listQuarantine: () => Promise<QuarantineItem[]>;
   restoreQuarantine: (id: string) => Promise<{ success: boolean; message: string }>;
   emptyQuarantine: (id?: string) => Promise<{ success: boolean; removed: number }>;

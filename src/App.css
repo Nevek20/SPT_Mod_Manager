@@ -3303,3 +3303,42 @@ details.upd-section > summary:hover {
 .conn-other {
   opacity: 0.6;
 }
+
+/* ---- Addons ---- */
+.addon-chip {
+  cursor: pointer;
+  background: transparent;
+  border-style: dashed;
+}
+
+.addon-chip:hover {
+  border-style: solid;
+  color: var(--accent);
+}
+
+/* Abas Mods | Addons na janela de busca. */
+.browse-tabs {
+  margin: 4px 0 10px;
+}
+
+/* Addon instalado: o botão principal e o "Remover" dividem a segunda fileira,
+   pra o card ter a mesma altura dos cards de mod (seletor + um botão). */
+.forge-mod-install-row {
+  display: flex;
+  gap: 6px;
+}
+
+.forge-mod-install-row .primary {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.forge-mod-install-row .addon-remove {
+  flex: 0 0 auto;
+}
+
+/* Addon instalado que sumiu do catálogo: nome sem link, no peso do título. */
+.forge-mod-name-plain {
+  color: var(--text);
+  font-weight: 600;
+}
