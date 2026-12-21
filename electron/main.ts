@@ -803,13 +803,21 @@ ipcMain.handle("toggle-mod", (_event, mod: ModInfo) => {
   const sptPath = store.get("sptPath");
   if (!sptPath) return { success: false, message: "No SPT instance configured." };
   // Mesmo cadeado das instalações: as duas coisas gravam o registro.
-  return filaDownloads.exclusive(() => toggleMod(sptPath, getServerRoot()!, mod));
+  // Erro inesperado vira resposta, nunca exceção: uma exceção aqui parava as
+  // ações em massa no meio e deixava a interface travada.
+  return filaDownloads.exclusive(() => toggleMod(sptPath, getServerRoot()!, mod)).catch((err: unknown) => ({
+    success: false,
+    message: `Error toggling the mod: ${err instanceof Error ? err.message : String(err)}`
+  }));
 });
 
 ipcMain.handle("uninstall-mod", (_event, mod: ModInfo) => {
   const sptPath = store.get("sptPath");
   if (!sptPath) return { success: false, message: "No SPT instance configured." };
-  return filaDownloads.exclusive(() => uninstallMod(sptPath, getServerRoot()!, mod));
+  return filaDownloads.exclusive(() => uninstallMod(sptPath, getServerRoot()!, mod)).catch((err: unknown) => ({
+    success: false,
+    message: `Error removing the mod: ${err instanceof Error ? err.message : String(err)}`
+  }));
 });
 
 ipcMain.handle("rename-mod", (_event, modId: string, alias: string) => {

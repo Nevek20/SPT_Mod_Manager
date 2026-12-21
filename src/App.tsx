@@ -499,7 +499,11 @@ function formatEta(segundos: number): string {
 }
 
 function selectionKey(mod: ModInfo): string {
-  return `${mod.type}:${mod.id}`;
+  // O estado só entra na chave quando o mesmo mod está nas duas pastas: aí as
+  // duas cópias precisam ser selecionáveis separadamente (selecionar a
+  // desativada selecionava as duas, e "Remover" apagava a ativa junto).
+  // Fora disso a chave não muda ao ativar/desativar.
+  return `${mod.type}:${mod.id}${mod.duplicateOnDisk ? (mod.enabled ? ":on" : ":off") : ""}`;
 }
 
 function ToastStack({
@@ -1631,6 +1635,7 @@ export default function App() {
 
   async function handleToggle(mod: ModInfo) {
     setMutating(true);
+    try {
     const result = await window.modManagerAPI.toggleMod(mod);
     pushToast(tMsg(result.message), result.success, result.message);
     if (result.success) {
@@ -1647,13 +1652,16 @@ export default function App() {
         })
       );
     }
-    setMutating(false);
+    } finally {
+      setMutating(false);
+    }
   }
 
   async function handleUninstall(mod: ModInfo) {
     const confirmed = await confirmar(t("toast.confirmRemove", { name: mod.name }));
     if (!confirmed) return;
     setMutating(true);
+    try {
     const result = await window.modManagerAPI.uninstallMod(mod);
     pushToast(tMsg(result.message), result.success, result.message);
     if (result.success) {
@@ -1669,9 +1677,12 @@ export default function App() {
       // que foi clicada — sem re-escanear, a outra metade continuava na lista
       // depois de já ter saído do disco. O caminho em lote já fazia isto; o
       // individual não, e a diferença só aparecia em mod de duas partes.
-      if (mod.packageId || mod.packageSiblings?.length) await refreshMods();
+      if (mod.packageId || mod.packageSiblings?.length || mod.duplicateOnDisk) await refreshMods();
     }
-    setMutating(false);
+    } finally {
+      // Sempre: um erro no meio deixava todos os botões cinza até reabrir o app.
+      setMutating(false);
+    }
   }
 
   async function handleOpenFolder(mod: ModInfo) {
@@ -2458,11 +2469,21 @@ export default function App() {
     }
     setMutating(true);
     const succeededKeys = new Set<string>();
+    const falhas: string[] = [];
+    try {
     for (const mod of selectedMods) {
       if (action === "enable" && mod.enabled) continue;
       if (action === "disable" && !mod.enabled) continue;
-      const result = action === "remove" ? await window.modManagerAPI.uninstallMod(mod) : await window.modManagerAPI.toggleMod(mod);
-      if (result.success) succeededKeys.add(selectionKey(mod));
+      // Um item que falha não para os outros, e o motivo aparece no fim. Antes,
+      // uma pasta presa (servidor aberto, Explorer) parava o lote no meio e
+      // deixava a interface travada: parte dos mods de um lado, parte do outro.
+      try {
+        const result = action === "remove" ? await window.modManagerAPI.uninstallMod(mod) : await window.modManagerAPI.toggleMod(mod);
+        if (result.success) succeededKeys.add(selectionKey(mod));
+        else falhas.push(tMsg(result.message));
+      } catch (err) {
+        falhas.push(`${mod.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
 
     if (action === "remove") {
@@ -2474,12 +2495,19 @@ export default function App() {
       setMods((prev) => prev.map((m) => (succeededKeys.has(selectionKey(m)) ? { ...m, enabled: action === "enable" } : m)));
     }
 
-    pushToast(t("toast.bulkProcessed", { done: succeededKeys.size, total: selectedMods.length }), true);
+    pushToast(
+      t("toast.bulkProcessed", { done: succeededKeys.size, total: selectedMods.length }) + (falhas.length > 0 ? ` ${falhas[0]}` : ""),
+      falhas.length === 0,
+      falhas[0]
+    );
     // Em lote, um item de pacote arrasta as partes irmãs junto — a atualização local
-    // acima não sabe disso, então re-escaneia pra lista bater com o disco.
-    if (selectedMods.some((m) => m.packageId)) refreshMods();
+    // acima não sabe disso, então re-escaneia pra lista bater com o disco. Com
+    // falha no meio também: o disco é a verdade, não o que a lista acha.
+    if (selectedMods.some((m) => m.packageId || m.duplicateOnDisk) || falhas.length > 0) refreshMods();
     clearSelection();
-    setMutating(false);
+    } finally {
+      setMutating(false);
+    }
   }
 
   function selectRange(keys: string[]) {
@@ -4514,6 +4542,11 @@ function ModList({
                   <span className="meta-chip" title={mod.versionManual ? t("modlist.versionManualTitle") : undefined}>
                     v{mod.version}
                     {mod.versionManual ? "*" : ""}
+                  </span>
+                )}
+                {mod.duplicateOnDisk && (
+                  <span className="meta-chip forge-chip-incompatible" title={t("modlist.duplicateTitle")}>
+                    {t(mod.enabled ? "modlist.duplicateActive" : "modlist.duplicateDisabled")}
                   </span>
                 )}
                 {mod.forgeLinkManual && (

@@ -44,6 +44,8 @@ export interface ModInfo {
   /** Página deste mod na fonte ativa, quando o app conhece o id dele lá. */
   /** Id deste mod na fonte ativa, quando o app o conhece. Abre a página dele. */
   forgeModId?: number;
+  /** O mesmo mod existe na pasta ativa E na desativada. */
+  duplicateOnDisk?: boolean;
   /** Vínculo com a página do catálogo escolhido à mão. */
   forgeLinkManual?: boolean;
   /** Versão informada à mão no vínculo. */

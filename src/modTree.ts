@@ -64,7 +64,11 @@ export function parentName(parts: ModInfo[]): string {
 function groupKey(mod: ModInfo): string {
   // Sem packageId a linha é o próprio mod. Precisa do tipo na chave porque as duas
   // metades de um pacote podem ter o MESMO nome de pasta (o Wedge é assim).
-  return mod.packageId ?? `solo:${mod.type}:${mod.id}`;
+  const base = mod.packageId ?? `solo:${mod.type}:${mod.id}`;
+  // Cópia desativada de um mod que TAMBÉM está ativo: linha própria. Junto, as
+  // duas cópias pareciam "partes" do mesmo pacote e as ações da linha valiam
+  // pras duas (foi assim que remover a desativada apagou a ativa).
+  return mod.duplicateOnDisk && !mod.enabled ? `${base}#off` : base;
 }
 
 /**

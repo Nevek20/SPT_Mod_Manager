@@ -495,6 +495,9 @@ const pt: Dict = {
   "modlist.setVersionTitle": "Para mod que o app reconhece no catálogo, mas que não informa a versão. Não mexe no vínculo com a página.",
   "version.title": "Versão instalada de \"{name}\"",
   "version.hint": "Ex.: 1.2.3. Deixe vazio para voltar a usar a versão que o mod informa. Ao atualizar pelo app, a versão nova passa a valer sozinha.",
+  "modlist.duplicateTitle": "Este mod está nas duas pastas, ativa e desativada. Remova a cópia que você não quer: só ela sai, a outra fica instalada.",
+  "modlist.duplicateActive": "Duplicado (cópia ativa)",
+  "modlist.duplicateDisabled": "Duplicado (cópia desativada)",
   "forge.sectionDuplicates": "Mesmo mod em mais de uma pasta",
   "forge.sectionDuplicatesHint": "a checagem não sabe qual atualizar; remova a pasta que sobrou",
 };
@@ -951,6 +954,9 @@ const en: Dict = {
   "modlist.setVersionTitle": "For mods the app recognizes in the catalogue but that don't report their version. Doesn't change the mod page link.",
   "version.title": "Installed version of \"{name}\"",
   "version.hint": "E.g. 1.2.3. Leave empty to go back to the version the mod reports. Updating through the app replaces it with the new version automatically.",
+  "modlist.duplicateTitle": "This mod is in both folders, active and disabled. Remove the copy you don't want: only that copy goes, the other one stays installed.",
+  "modlist.duplicateActive": "Duplicate (active copy)",
+  "modlist.duplicateDisabled": "Duplicate (disabled copy)",
   "forge.sectionDuplicates": "Same mod in more than one folder",
   "forge.sectionDuplicatesHint": "the check can't tell which one to update; remove the leftover folder",
 };
@@ -1393,6 +1399,9 @@ const zh: Dict = {
   "modlist.setVersionTitle": "用于应用能在目录中识别、但未提供版本号的模组。不影响模组页面关联。",
   "version.title": "“{name}”的已安装版本",
   "version.hint": "例如 1.2.3。留空则恢复使用模组自身提供的版本。通过应用更新后会自动使用新版本。",
+  "modlist.duplicateTitle": "此模组同时存在于启用和禁用两个文件夹中。删除你不需要的那一份：只会删除该副本，另一份仍保持安装。",
+  "modlist.duplicateActive": "重复（启用的副本）",
+  "modlist.duplicateDisabled": "重复（禁用的副本）",
   "forge.sectionDuplicates": "同一模组位于多个文件夹",
   "forge.sectionDuplicatesHint": "检查无法判断该更新哪一个；请删除多余的文件夹",
 };
@@ -1825,6 +1834,9 @@ const ru: Dict = {
   "modlist.setVersionTitle": "Для модов, которые приложение находит в каталоге, но которые не сообщают версию. Привязку к странице не меняет.",
   "version.title": "Установленная версия «{name}»",
   "version.hint": "Например, 1.2.3. Оставьте пустым, чтобы снова использовать версию, которую сообщает мод. При обновлении через приложение новая версия подставится сама.",
+  "modlist.duplicateTitle": "Этот мод есть в обеих папках — включённой и отключённой. Удалите ненужную копию: удалится только она, другая останется установленной.",
+  "modlist.duplicateActive": "Дубликат (включённая копия)",
+  "modlist.duplicateDisabled": "Дубликат (отключённая копия)",
   "forge.sectionDuplicates": "Один мод в нескольких папках",
   "forge.sectionDuplicatesHint": "проверка не знает, какой обновлять; удалите лишнюю папку",
 };
@@ -2257,6 +2269,9 @@ const fr: Dict = {
   "modlist.setVersionTitle": "Pour les mods que l'application reconnaît dans le catalogue mais qui n'indiquent pas leur version. Ne change pas le lien vers la page.",
   "version.title": "Version installée de « {name} »",
   "version.hint": "Ex. 1.2.3. Laissez vide pour revenir à la version indiquée par le mod. Une mise à jour via l'application la remplace automatiquement.",
+  "modlist.duplicateTitle": "Ce mod est dans les deux dossiers, actif et désactivé. Supprimez la copie dont vous ne voulez pas : seule celle-ci part, l'autre reste installée.",
+  "modlist.duplicateActive": "Doublon (copie active)",
+  "modlist.duplicateDisabled": "Doublon (copie désactivée)",
   "forge.sectionDuplicates": "Même mod dans plusieurs dossiers",
   "forge.sectionDuplicatesHint": "la vérification ne sait pas lequel mettre à jour ; supprimez le dossier en trop",
 };
@@ -2689,6 +2704,9 @@ const ja: Dict = {
   "modlist.setVersionTitle": "カタログでは認識できるのにバージョンを示さないMOD向けです。MODページへのリンクは変わりません。",
   "version.title": "「{name}」のインストール済みバージョン",
   "version.hint": "例：1.2.3。空にするとMODが示すバージョンに戻ります。アプリで更新すると新しいバージョンに自動で置き換わります。",
+  "modlist.duplicateTitle": "このMODは有効と無効の両方のフォルダーにあります。不要なほうを削除してください。そのコピーだけが削除され、もう一方はインストールされたままです。",
+  "modlist.duplicateActive": "重複（有効なコピー）",
+  "modlist.duplicateDisabled": "重複（無効なコピー）",
   "forge.sectionDuplicates": "同じMODが複数のフォルダーにあります",
   "forge.sectionDuplicatesHint": "どちらを更新すべきか判断できません。残ったフォルダーを削除してください",
 };
@@ -3121,6 +3139,9 @@ const de: Dict = {
   "modlist.setVersionTitle": "Für Mods, die die App im Katalog erkennt, die aber keine Version angeben. Ändert die Verknüpfung zur Mod-Seite nicht.",
   "version.title": "Installierte Version von „{name}“",
   "version.hint": "Z. B. 1.2.3. Leer lassen, um wieder die Version des Mods zu verwenden. Ein Update über die App ersetzt sie automatisch durch die neue Version.",
+  "modlist.duplicateTitle": "Dieser Mod liegt in beiden Ordnern, aktiv und deaktiviert. Entferne die Kopie, die du nicht willst: Nur sie wird gelöscht, die andere bleibt installiert.",
+  "modlist.duplicateActive": "Duplikat (aktive Kopie)",
+  "modlist.duplicateDisabled": "Duplikat (deaktivierte Kopie)",
   "forge.sectionDuplicates": "Derselbe Mod in mehreren Ordnern",
   "forge.sectionDuplicatesHint": "die Prüfung weiß nicht, welchen sie aktualisieren soll; entferne den übrigen Ordner",
 };
@@ -3288,6 +3309,18 @@ const BACKEND_MESSAGE_RULES: BackendMessageRule[] = [
     pt: (m) => `Não foi possível carregar o changelog: ${translateBackendMessage(m[1], "pt-BR")}`
   },
   { pattern: /^(.+) returned (\d+) for the changelog\.$/, pt: (m) => `${m[1]} respondeu ${m[2]} ao pedir o changelog.` },
+  // --- 0.8.2 ---
+  {
+    pattern: /^"(.+)" is in both the active and the disabled folder\. Remove one of the two copies first\.$/,
+    pt: (m) => `"${m[1]}" está nas duas pastas, ativa e desativada. Remova uma das duas cópias antes.`
+  },
+  {
+    pattern: /^Couldn't move "(.+)": it's in use by another program\. Close the game, the SPT server and any folder window showing it, then try again\. \((\w+)\)$/,
+    pt: (m) => `Não deu pra mover "${m[1]}": ele está em uso por outro programa. Feche o jogo, o servidor do SPT e qualquer janela de pasta mostrando ele, e tente de novo. (${m[2]})`
+  },
+  { pattern: /^Duplicate copy removed\. The other copy is still installed\.$/, pt: () => "Cópia duplicada removida. A outra cópia continua instalada." },
+  { pattern: /^Error toggling the mod: (.+)$/, pt: (m) => `Erro ao ativar/desativar o mod: ${m[1]}` },
+  { pattern: /^Error removing the mod: (.+)$/, pt: (m) => `Erro ao remover o mod: ${m[1]}` },
   // --- 0.8.1 ---
   { pattern: /^Installed version set to (.+)\.$/, pt: (m) => `Versão instalada definida como ${m[1]}.` },
   { pattern: /^Installed version cleared\.$/, pt: () => "Versão informada apagada." },

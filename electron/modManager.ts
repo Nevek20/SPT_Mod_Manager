@@ -1745,6 +1745,22 @@ export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
     }
   }
 
+  // O mesmo mod nas duas pastas, ativa e desativada (relato do Borisott: um
+  // desativar em massa que parou no meio, seguido de mover pastas na mão). As
+  // duas cópias têm o mesmo nome e o mesmo tipo, e o resto do app as tratava
+  // como uma coisa só: viravam "partes" da mesma linha, e remover a cópia
+  // desativada levava a ativa junto. Marcadas, cada cópia vira linha própria e
+  // as ações tocam só nela.
+  const estados = new Map<string, Set<boolean>>();
+  for (const m of mods) {
+    if (m.manifestOnly) continue;
+    const k = `${m.type}:${m.id}`;
+    estados.set(k, (estados.get(k) ?? new Set()).add(m.enabled));
+  }
+  for (const m of mods) {
+    if (!m.manifestOnly && estados.get(`${m.type}:${m.id}`)?.size === 2) m.duplicateOnDisk = true;
+  }
+
   return mods.sort((a, b) => a.loadOrder - b.loadOrder || a.name.localeCompare(b.name));
 }
 
@@ -2297,6 +2313,12 @@ export function discardPendingInstall(clientRoot: string, tmpDir: string): { suc
  * Move a pasta de um mod entre a pasta ativa e a .disabled. Devolve false quando não há
  * o que mover (não existe na origem, ou o destino já está ocupado).
  */
+/** Por que uma pasta de mod não pôde ser movida, em texto pra pessoa. */
+function mensagemDeMovimento(id: string, err: unknown): string {
+  const code = (err as NodeJS.ErrnoException)?.code ?? "unknown";
+  return `Couldn't move "${id}": it's in use by another program. Close the game, the SPT server and any folder window showing it, then try again. (${code})`;
+}
+
 function moveModEntry(clientRoot: string, serverRoot: string, id: string, type: ModType, enable: boolean): boolean {
   const isServer = type === "server";
   const base = isServer ? serverRoot : clientRoot;
@@ -2306,7 +2328,13 @@ function moveModEntry(clientRoot: string, serverRoot: string, id: string, type: 
   const to = enable ? path.join(activeDir, id) : path.join(disabledDir, id);
   if (!fs.existsSync(from) || fs.existsSync(to)) return false;
   ensureDir(enable ? activeDir : disabledDir);
-  fs.renameSync(from, to);
+  try {
+    fs.renameSync(from, to);
+  } catch {
+    // Parte irmã presa por outro programa: o mod principal já foi movido; esta
+    // fica onde está em vez de derrubar a operação inteira.
+    return false;
+  }
   return true;
 }
 
@@ -2347,7 +2375,23 @@ export function toggleMod(
   if (!fs.existsSync(from)) {
     return { success: false, message: "Mod file/folder not found: " + from };
   }
-  fs.renameSync(from, to);
+  // A mesma pasta já está do outro lado (mod duplicado nas duas pastas): mover
+  // falharia no Windows, ou pior, misturaria as duas versões. Explica em vez de
+  // tentar.
+  if (fs.existsSync(to)) {
+    return {
+      success: false,
+      message: `"${mod.id}" is in both the active and the disabled folder. Remove one of the two copies first.`
+    };
+  }
+  try {
+    fs.renameSync(from, to);
+  } catch (err) {
+    // Pasta presa por outro programa (servidor do SPT aberto, janela do Explorer
+    // na pasta, antivírus). Antes isso estourava e, numa ação em massa, parava
+    // tudo no meio e deixava os botões travados até reabrir o app.
+    return { success: false, message: mensagemDeMovimento(mod.id, err) };
+  }
 
   // A pasta de dados que acompanha um .dll solto precisa acompanhar o habilitar/
   // desabilitar também — senão o plugin é movido e os dados dele ficam pra trás.
@@ -2484,7 +2528,27 @@ export function uninstallMod(
   if (!fs.existsSync(target)) {
     return { success: false, message: "Mod not found: " + target };
   }
-  fs.rmSync(target, { recursive: true, force: true });
+
+  // O mesmo mod também existe do outro lado (ativo/desativado). Confere no disco,
+  // não no que a interface mandou. Remover esta cópia apaga SÓ esta pasta: o
+  // registro, os patchers, os arquivos ligados e as outras partes do pacote são
+  // da cópia que fica. Antes, a remoção seguia o caminho normal e levava tudo,
+  // inclusive a cópia ativa (relato do Borisott: perdeu todos os mods).
+  const outraCopia = resolveModPath(clientRoot, serverRoot, { id: mod.id, type: mod.type, enabled: !mod.enabled });
+  if (fs.existsSync(outraCopia)) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch (err) {
+      return { success: false, message: mensagemDeMovimento(mod.id, err) };
+    }
+    return { success: true, message: "Duplicate copy removed. The other copy is still installed." };
+  }
+
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch (err) {
+    return { success: false, message: mensagemDeMovimento(mod.id, err) };
+  }
 
   // Prepatchers do mod saem junto na remoção — nas duas pastas, já que o mod pode estar
   // desabilitado no momento em que é removido.
