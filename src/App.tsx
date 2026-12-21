@@ -4660,21 +4660,26 @@ export default function App() {
 
             <section className="settings-section">
               <h3>{t("settings.mods")}</h3>
-              <div className="settings-row">
-                <span>{t("settings.modSource")}</span>
-                <select
-                  value={activeSourceKey}
-                  onChange={(e) => handleChangeSource(e.target.value)}
-                  title={t("browse.sourceTitle")}
-                >
-                  {modSources.map((src) => (
-                    <option key={src.key} value={src.key}>{src.label}</option>
-                  ))}
-                </select>
-              </div>
               {/* A fonte mora só aqui. No Browse ela parecia um filtro da busca,
-                  mas também decide de onde vem a checagem de atualizações. */}
-              <p className="settings-note">{t("browse.sourceNote")}</p>
+                  mas também decide de onde vem a checagem de atualizações. Com
+                  uma fonte só (desde que a Forge Alt saiu do ar), o seletor some. */}
+              {modSources.length > 1 && (
+                <>
+                  <div className="settings-row">
+                    <span>{t("settings.modSource")}</span>
+                    <select
+                      value={activeSourceKey}
+                      onChange={(e) => handleChangeSource(e.target.value)}
+                      title={t("browse.sourceTitle")}
+                    >
+                      {modSources.map((src) => (
+                        <option key={src.key} value={src.key}>{src.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="settings-note">{t("browse.sourceNote")}</p>
+                </>
+              )}
               <div className="settings-row">
                 <span>{t("conn.title")}</span>
                 <button onClick={() => void testarConexao()} disabled={testandoConexao}>

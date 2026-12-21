@@ -288,7 +288,7 @@ function ajustarRefererDasImagens() {
   }).filter((o): o is string => o !== null);
 
   session.defaultSession.webRequest.onBeforeSendHeaders(
-    { urls: ["https://files.sp-mod.com/*", "https://*.sp-mod.com/*", "https://files.forge-alt.katrinfoxvr.com/*"] },
+    { urls: ["https://files.sp-mod.com/*", "https://*.sp-mod.com/*"] },
     (details, callback) => {
       if (details.resourceType !== "image") return callback({ requestHeaders: details.requestHeaders });
       // Usa a origem da fonte que casa com o pedido; na dúvida, a primeira.

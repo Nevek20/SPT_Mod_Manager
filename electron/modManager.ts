@@ -3803,6 +3803,8 @@ function missAindaVale(entry: MatchCacheEntry | undefined, sourceKey: string): b
 }
 
 /** Fontes que herdaram a numeração da Forge original — o cache antigo vale nelas. */
+// "forge-alt" fica mesmo fora da lista de fontes: mod instalado por ela até a
+// 0.8.x tem esse id gravado, e ele vale no sp-mod.
 const LEGACY_ID_SOURCES = new Set(["sp-mod", "forge-alt"]);
 const LEGACY_SOURCE_KEY = "legacy-forge";
 
