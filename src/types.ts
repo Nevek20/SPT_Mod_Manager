@@ -70,6 +70,19 @@ export interface HealthProblem {
   hasFix: boolean;
 }
 
+/** Espelha electron/connection.ts. */
+export interface ConnectionResult {
+  id: string;
+  sourceKey?: string;
+  label: string;
+  host: string;
+  ok: boolean;
+  ms: number;
+  status?: number;
+  error?: string;
+  problem?: "dns" | "reset" | "refused" | "cert" | "timeout" | "http" | "other";
+}
+
 export interface QuarantineItem {
   id: string;
   name: string;
@@ -364,6 +377,7 @@ export interface ModManagerAPI {
   /** Verificação da instalação: rápida = só o que dá pra ver listando pastas. */
   checkInstallation: (rapida: boolean) => Promise<HealthProblem[]>;
   repairProblems: (ids: string[]) => Promise<{ success: boolean; done: number; failed: number; error?: string }>;
+  testConnection: () => Promise<{ results: ConnectionResult[]; report: string }>;
   listQuarantine: () => Promise<QuarantineItem[]>;
   restoreQuarantine: (id: string) => Promise<{ success: boolean; message: string }>;
   emptyQuarantine: (id?: string) => Promise<{ success: boolean; removed: number }>;

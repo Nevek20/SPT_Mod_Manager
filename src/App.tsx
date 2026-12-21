@@ -28,7 +28,7 @@ import {
   newCategoryId,
   forgeIdOf
 } from "./modCategories";
-import type { CustomCategories, ModProfileSummary, ProfileSwitchResult, HealthProblem, QuarantineItem } from "./types";
+import type { CustomCategories, ModProfileSummary, ProfileSwitchResult, HealthProblem, QuarantineItem, ConnectionResult } from "./types";
 import { CompatFilter, sptConstraintFor, minorLabel } from "./browseFilters";
 import {
   TEMAS,
@@ -695,9 +695,37 @@ export default function App() {
   const [maxDownloadsSel, setMaxDownloadsSel] = useState<number | null>(null);
   const [limpandoCache, setLimpandoCache] = useState(false);
 
+  // Testar conexão (issue #8): mostra, por host, se respondeu e o erro de verdade.
+  const [conexao, setConexao] = useState<{ results: ConnectionResult[]; report: string } | null>(null);
+  const [testandoConexao, setTestandoConexao] = useState(false);
+  const [conexaoCopiada, setConexaoCopiada] = useState(false);
+
+  async function testarConexao() {
+    setTestandoConexao(true);
+    setConexaoCopiada(false);
+    try {
+      setConexao(await window.modManagerAPI.testConnection());
+    } finally {
+      setTestandoConexao(false);
+    }
+  }
+
+  async function copiarConexao() {
+    if (!conexao) return;
+    const diag = await window.modManagerAPI.getDiagnostics();
+    const texto = `SPT Mod Manager ${diag.appVersion} | ${diag.os}\n\`\`\`\n${conexao.report}\n\`\`\``;
+    try {
+      await navigator.clipboard.writeText(texto);
+      setConexaoCopiada(true);
+    } catch {
+      setConexaoCopiada(false);
+    }
+  }
+
   async function abrirConfig() {
     setConfigAberta(true);
     setChecagemApp("idle");
+    setConexao(null);
     const [diag, semver, cache, simultaneos] = await Promise.all([
       window.modManagerAPI.getDiagnostics(),
       window.modManagerAPI.getSptSemver().catch(() => undefined),
@@ -4201,6 +4229,35 @@ export default function App() {
               {/* A fonte mora só aqui. No Browse ela parecia um filtro da busca,
                   mas também decide de onde vem a checagem de atualizações. */}
               <p className="settings-note">{t("browse.sourceNote")}</p>
+              <div className="settings-row">
+                <span>{t("conn.title")}</span>
+                <button onClick={() => void testarConexao()} disabled={testandoConexao}>
+                  {testandoConexao ? t("conn.testing") : t("conn.test")}
+                </button>
+              </div>
+              {conexao && (
+                <>
+                  <ul className="conn-list">
+                    {conexao.results.map((r) => (
+                      <li key={r.id} className={`${r.ok ? "conn-ok" : "conn-fail"}${r.sourceKey && r.sourceKey !== activeSourceKey ? " conn-other" : ""}`}>
+                        <span className="conn-mark" aria-hidden="true">{r.ok ? "✓" : "✗"}</span>
+                        <span className="conn-label">{r.label}</span>
+                        <span className="conn-detail">{r.ok ? `${r.ms} ms` : r.error}</span>
+                        {!r.ok && r.problem && <span className="conn-hint">{t(`conn.hint.${r.problem}`)}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="settings-note">
+                    {/* Fonte que a pessoa não usa pode estar fora do ar sem atrapalhar nada. */}
+                    {conexao.results.every((r) => r.ok || (r.sourceKey && r.sourceKey !== activeSourceKey))
+                      ? t("conn.allOk")
+                      : t("conn.someFailed")}{" "}
+                    <button className="link-button" onClick={() => void copiarConexao()}>
+                      {conexaoCopiada ? t("conn.copied") : t("conn.copy")}
+                    </button>
+                  </p>
+                </>
+              )}
               <div className="settings-row">
                 <span>{t("settings.downloadCache")}</span>
                 <select

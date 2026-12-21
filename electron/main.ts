@@ -1,6 +1,7 @@
 import { MOD_SOURCES, getSourceByKey } from "./sources";
 import { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, clipboard, net } from "electron";
-import { setHttpFetch } from "./http";
+import { setHttpFetch, httpFetch } from "./http";
+import { testConnections, resumoTexto } from "./connection";
 import path from "path";
 import os from "os";
 import fs from "fs";
@@ -416,6 +417,12 @@ ipcMain.handle("get-spt-semver", () => {
 });
 
 ipcMain.handle("get-spt-version-override", () => store.get("sptVersionOverride"));
+
+// Testar conexão (issue #8): só lê, não muda nada.
+ipcMain.handle("test-connection", async () => {
+  const results = await testConnections(httpFetch);
+  return { results, report: resumoTexto(results) };
+});
 
 ipcMain.handle("get-mod-sources", () => ({
   sources: MOD_SOURCES.map(({ key, label, siteUrl }) => ({ key, label, siteUrl })),

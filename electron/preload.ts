@@ -85,6 +85,7 @@ contextBridge.exposeInMainWorld("modManagerAPI", {
   relaunchApp: () => ipcRenderer.invoke("relaunch-app"),
   checkInstallation: (rapida: boolean) => ipcRenderer.invoke("check-installation", rapida),
   repairProblems: (ids: string[]) => ipcRenderer.invoke("repair-problems", ids),
+  testConnection: () => ipcRenderer.invoke("test-connection"),
   listQuarantine: () => ipcRenderer.invoke("list-quarantine"),
   restoreQuarantine: (id: string) => ipcRenderer.invoke("restore-quarantine", id),
   emptyQuarantine: (id?: string) => ipcRenderer.invoke("empty-quarantine", id),
