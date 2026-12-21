@@ -39,6 +39,8 @@ export interface ModInfo {
   packageId?: string; // partes instaladas do mesmo arquivo compartilham esse id
   packageSiblings?: { id: string; type: ModType }[]; // outras partes, quando o pacote é inferido
   guid?: string; // GUID declarado pelo mod (SPT 4.0) — casamento exato com a Forge
+  /** GUIDs que este mod exige, lidos do DLL (só os obrigatórios). */
+  requiresGuids?: string[];
   linkedModName?: string;
   forgeName?: string; // nome publicado na Forge, gravado no registro na instalação
   /** Página deste mod na fonte ativa, quando o app conhece o id dele lá. */

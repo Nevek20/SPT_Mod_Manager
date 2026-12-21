@@ -28,6 +28,7 @@ import {
   newCategoryId,
   forgeIdOf
 } from "./modCategories";
+import { dependentesAfetados } from "./dependents";
 import type { CustomCategories, ModProfileSummary, ProfileSwitchResult, HealthProblem, QuarantineItem, ConnectionResult } from "./types";
 import { CompatFilter, sptConstraintFor, minorLabel } from "./browseFilters";
 import {
@@ -1683,7 +1684,24 @@ export default function App() {
     }
   }
 
+  /**
+   * Texto do aviso "X precisa de Y" pra o que vai sair; "" se ninguém precisa.
+   * Uma linha por mod que sai, com até 2 nomes e "e mais N".
+   */
+  function avisoDependentes(saindo: ModInfo[]): string {
+    return dependentesAfetados(saindo, mods)
+      .map(({ alvo, dependentes }) => {
+        const quem = dependentes.slice(0, 2).join(", ") + (dependentes.length > 2 ? t("restore.andMore", { count: dependentes.length - 2 }) : "");
+        return t("depwarn.neededBy", { who: quem, target: alvo });
+      })
+      .join("\n");
+  }
+
   async function handleToggle(mod: ModInfo) {
+    if (mod.enabled) {
+      const aviso = avisoDependentes([mod]);
+      if (aviso && !(await confirmar(`${aviso}\n\n${t("depwarn.disableAnyway")}`))) return;
+    }
     setMutating(true);
     try {
     const result = await window.modManagerAPI.toggleMod(mod);
@@ -1708,7 +1726,8 @@ export default function App() {
   }
 
   async function handleUninstall(mod: ModInfo) {
-    const confirmed = await confirmar(t("toast.confirmRemove", { name: mod.name }));
+    const aviso = avisoDependentes([mod]);
+    const confirmed = await confirmar(aviso ? `${aviso}\n\n${t("toast.confirmRemove", { name: mod.name })}` : t("toast.confirmRemove", { name: mod.name }));
     if (!confirmed) return;
     setMutating(true);
     try {
@@ -2577,9 +2596,14 @@ export default function App() {
 
   async function runBulk(action: "enable" | "disable" | "remove") {
     if (selectedMods.length === 0) return;
+    // O aviso considera o lote inteiro: dependente que sai junto não reclama.
+    const aviso = action === "enable" ? "" : avisoDependentes(selectedMods.filter((m) => action === "remove" || m.enabled));
     if (action === "remove") {
-      const confirmed = await confirmar(t("toast.confirmRemoveBulk", { count: selectedMods.length }));
+      const pergunta = t("toast.confirmRemoveBulk", { count: selectedMods.length });
+      const confirmed = await confirmar(aviso ? `${aviso}\n\n${pergunta}` : pergunta);
       if (!confirmed) return;
+    } else if (aviso && !(await confirmar(`${aviso}\n\n${t("depwarn.disableAnyway")}`))) {
+      return;
     }
     setMutating(true);
     const succeededKeys = new Set<string>();
