@@ -4306,10 +4306,10 @@ export default function App() {
                         {mod.category && <span className="meta-chip">{mod.category}</span>}
                         {mod.fikaCompatible && (
                           <span className="meta-chip forge-chip-fika" title={t("browse.fikaCompatibleTitle")}>
-                            {/* U+FE0E força o desenho monocromático: sem ele o
-                                sistema escolhe o emoji colorido, que brigaria
-                                com o resto da barra. */}
-                            Fika&#x2615;&#xFE0E;
+                            {/* Café antes do nome. U+FE0E força o desenho
+                                monocromático: sem ele o sistema escolhe o emoji
+                                colorido, que brigaria com o resto da barra. */}
+                            &#x2615;&#xFE0E; Fika
                           </span>
                         )}
                         {(() => {

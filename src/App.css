@@ -1473,7 +1473,6 @@ h2 {
 .forge-chip-fika {
   border-color: var(--border-strong);
   color: var(--text-dim);
-  /* Espaço antes do símbolo sem precisar de nó de texto separado no JSX. */
   letter-spacing: 0.04em;
 }
 
