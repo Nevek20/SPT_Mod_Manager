@@ -28,7 +28,7 @@ import {
   newCategoryId,
   forgeIdOf
 } from "./modCategories";
-import type { CustomCategories, ModProfileSummary, ProfileSwitchResult } from "./types";
+import type { CustomCategories, ModProfileSummary, ProfileSwitchResult, HealthProblem, QuarantineItem } from "./types";
 import { CompatFilter, sptConstraintFor, minorLabel } from "./browseFilters";
 import {
   TEMAS,
@@ -1456,6 +1456,7 @@ export default function App() {
         refreshMods();
         window.modManagerAPI.getLaunchTargets().then(setLaunchTargets);
         window.modManagerAPI.listProfiles().then(setPerfis);
+        void checagemRapida();
         setSptVersion(await window.modManagerAPI.getSptVersion());
         // A escolha do usuário vem PRIMEIRO. A detecção é palpite bom, mas quem
         // roda 4.0.13 de propósito (mais mods disponíveis) precisa que a escolha
@@ -1511,8 +1512,10 @@ export default function App() {
       setIsSplitInstance(result.split ?? false);
       pushToast(tMsg(result.message) || t("toast.instanceConfigured"), true);
       refreshMods();
-      // Perfis e executáveis são da instância: os da anterior não valem aqui.
+      // Perfis, executáveis e a checagem são da instância: os da anterior não valem aqui.
       void carregarPerfis();
+      void checagemRapida();
+      setPainelSaude(false);
       window.modManagerAPI.getLaunchTargets().then(setLaunchTargets);
       setSptVersion(await window.modManagerAPI.getSptVersion());
       // Instância NOVA: a escolha manual salva era da anterior, então é descartada
@@ -1817,6 +1820,70 @@ export default function App() {
     forgetForgeStatus(node.parts.map((p) => p.name));
     pushToast(t("toast.linkRemoved"), true);
     await refreshMods();
+  }
+
+  // ---- Verificar e reparar a instalação (ver electron/health.ts) ----
+  // A checagem rápida roda ao abrir e só acende um selo discreto no resumo; a
+  // completa (lê os DLLs) roda no botão. Consertar é sempre escolha da pessoa.
+  const [saude, setSaude] = useState<HealthProblem[] | null>(null);
+  const [painelSaude, setPainelSaude] = useState(false);
+  const [quarentena, setQuarentena] = useState<QuarantineItem[]>([]);
+  const [verificandoSaude, setVerificandoSaude] = useState(false);
+  const [consertando, setConsertando] = useState(false);
+
+  async function checagemRapida() {
+    try {
+      setSaude(await window.modManagerAPI.checkInstallation(true));
+    } catch {
+      setSaude(null);
+    }
+  }
+
+  async function verificarInstalacao() {
+    setVerificandoSaude(true);
+    try {
+      const [problemas, itens] = await Promise.all([
+        window.modManagerAPI.checkInstallation(false),
+        window.modManagerAPI.listQuarantine()
+      ]);
+      setSaude(problemas);
+      setQuarentena(itens);
+      setPainelSaude(true);
+    } finally {
+      setVerificandoSaude(false);
+    }
+  }
+
+  async function corrigirProblemas(ids: string[]) {
+    if (ids.length === 0 || consertando) return;
+    setConsertando(true);
+    try {
+      const r = await window.modManagerAPI.repairProblems(ids);
+      pushToast(
+        r.success ? t("health.fixed", { count: r.done }) : t("health.fixedPartial", { done: r.done, failed: r.failed }) + (r.error ? ` ${tMsg(r.error)}` : ""),
+        r.success,
+        r.error
+      );
+      await refreshMods();
+      await verificarInstalacao();
+    } finally {
+      setConsertando(false);
+    }
+  }
+
+  async function restaurarDaQuarentena(item: QuarantineItem) {
+    const r = await window.modManagerAPI.restoreQuarantine(item.id);
+    pushToast(tMsg(r.message), r.success, r.success ? undefined : r.message);
+    await refreshMods();
+    await verificarInstalacao();
+  }
+
+  async function apagarDaQuarentena(item?: QuarantineItem) {
+    const texto = item ? t("health.quarantineDeleteConfirm", { name: item.name }) : t("health.quarantineEmptyConfirm", { count: quarentena.length });
+    if (!(await confirmar(texto))) return;
+    const r = await window.modManagerAPI.emptyQuarantine(item?.id);
+    pushToast(t("health.quarantineDeleted", { count: r.removed }), true);
+    setQuarentena(await window.modManagerAPI.listQuarantine());
   }
 
   // ---- Perfis de mods (ver electron/profiles.ts) ----
@@ -2862,6 +2929,17 @@ export default function App() {
             <span className="summary-item">Client: <strong>{summary.client}</strong></span>
             <span className="summary-item summary-active">{t("summary.active")} <strong>{summary.active}</strong></span>
             <span className="summary-item summary-disabled">{t("summary.disabled")} <strong>{summary.disabled}</strong></span>
+            {(() => {
+              // Discreto: só erro e aviso acendem o selo. Resto temporário do app
+              // aparece no painel, mas não chama atenção sozinho.
+              const relevantes = (saude ?? []).filter((p) => p.severity !== "info").length;
+              if (relevantes === 0 || painelSaude) return null;
+              return (
+                <button className="health-chip" onClick={() => void verificarInstalacao()} title={t("health.chipTitle")}>
+                  ⚠ {t("health.chip", { count: relevantes })}
+                </button>
+              );
+            })()}
           </div>
 
           {(() => {
@@ -3006,6 +3084,9 @@ export default function App() {
 
             <span className="filter-separator" />
 
+            <button onClick={() => void verificarInstalacao()} disabled={verificandoSaude} title={t("health.checkTitle")}>
+              {verificandoSaude ? t("health.checking") : t("health.check")}
+            </button>
             <button onClick={handleDetectConflicts} disabled={checkingConflicts} title={t("filters.checkConflictsTitle")}>
               {checkingConflicts ? t("filters.checkingConflicts") : t("filters.checkConflicts")}
             </button>
@@ -3117,6 +3198,85 @@ export default function App() {
               <p>{forgeError}</p>
             </div>
           )}
+
+          {painelSaude && saude && (() => {
+            const ordem = { error: 0, warning: 1, info: 2 } as const;
+            const problemas = [...saude].sort((a, b) => ordem[a.severity] - ordem[b.severity]);
+            const consertaveis = problemas.filter((p) => p.hasFix);
+            return (
+              <section className="upd-panel health-panel" aria-label={t("health.title")}>
+                <div className="upd-head">
+                  <h2 className="upd-title">{t("health.title")}</h2>
+                  <span className="upd-head-spacer" />
+                  {consertaveis.length > 1 && (
+                    <button className="primary" disabled={consertando} onClick={() => void corrigirProblemas(consertaveis.map((p) => p.id))}>
+                      {consertando ? t("health.fixing") : t("health.fixAll", { count: consertaveis.length })}
+                    </button>
+                  )}
+                  <button className="upd-close" onClick={() => setPainelSaude(false)} aria-label={t("common.close")} title={t("common.close")}>
+                    ✕
+                  </button>
+                </div>
+                {problemas.length === 0 ? (
+                  <p className="upd-empty">{t("health.allGood")}</p>
+                ) : (
+                  <ul className="upd-list health-list">
+                    {problemas.map((p) => (
+                      <li key={p.id} className="upd-row health-row">
+                        <div className="upd-name">
+                          <span>
+                            <span className={`health-dot health-${p.severity}`} aria-hidden="true" />
+                            {t(`health.${p.kind}`, p.params)}
+                          </span>
+                          <span className="upd-sub health-hint">{t(`health.${p.kind}.hint`, p.params)}</span>
+                          {p.paths.slice(0, 3).map((x) => (
+                            <span key={x} className="upd-sub health-path">{x}</span>
+                          ))}
+                          {p.paths.length > 3 && <span className="upd-sub">{t("restore.andMore", { count: p.paths.length - 3 }).trim()}</span>}
+                        </div>
+                        <div className="upd-versions" />
+                        <div className="upd-actions">
+                          {p.hasFix && (
+                            <button className="upd-button" disabled={consertando} onClick={() => void corrigirProblemas([p.id])}>
+                              {t("health.fix")}
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {quarentena.length > 0 && (
+                  <details className="upd-section">
+                    <summary className="upd-section-head">
+                      {t("health.quarantine")} <span className="upd-count">{quarentena.length}</span>
+                      <span className="upd-section-hint">{t("health.quarantineHint")}</span>
+                    </summary>
+                    <ul className="upd-list">
+                      {quarentena.map((q) => (
+                        <li key={q.id} className="upd-row">
+                          <div className="upd-name">
+                            <span>{q.name}</span>
+                            <span className="upd-sub health-path">{q.originalRel}</span>
+                          </div>
+                          <div className="upd-versions">
+                            <span className="upd-from">{new Date(q.quando).toLocaleDateString(lang)}</span>
+                          </div>
+                          <div className="upd-actions">
+                            <button className="upd-button" onClick={() => void restaurarDaQuarentena(q)}>{t("health.restore")}</button>
+                            <button className="upd-button ghost" onClick={() => void apagarDaQuarentena(q)}>{t("health.delete")}</button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="upd-note">
+                      <button className="link-button" onClick={() => void apagarDaQuarentena()}>{t("health.quarantineEmpty")}</button>
+                    </p>
+                  </details>
+                )}
+              </section>
+            );
+          })()}
 
           {forgeResult && (() => {
             // Repaginado na 0.8.0: era um parágrafo por mod, com botão laranja em

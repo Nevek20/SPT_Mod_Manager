@@ -5,6 +5,7 @@ import path from "path";
 import os from "os";
 import fs from "fs";
 import { iniciarExecutavel, estaRodando } from "./launch";
+import { checkInstallation, repairProblem, listQuarantine, restoreQuarantine, emptyQuarantine } from "./health";
 import { listProfiles, createProfile, renameProfile, deleteProfile, switchProfile, exportProfile, importProfile } from "./profiles";
 import Store from "electron-store";
 import {
@@ -983,6 +984,63 @@ ipcMain.handle("switch-profile", async (_event, id: unknown) => {
   }
   // Mesmo cadeado das instalações: trocar no meio de uma instalação misturaria os dois.
   return filaDownloads.exclusive(() => switchProfile(sptPath, getServerRoot()!, id));
+});
+
+// --- IPC: verificar e reparar a instalação (ver health.ts) ---
+// A interface recebe o problema SEM as ações (caminhos de origem/destino): elas
+// são recalculadas no reparo, a partir do id.
+ipcMain.handle("check-installation", (_event, rapida: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return [];
+  try {
+    return checkInstallation(sptPath, getServerRoot()!, { rapida: rapida === true }).map(({ acoes, ...p }) => ({
+      ...p,
+      hasFix: !!acoes?.length
+    }));
+  } catch {
+    return [];
+  }
+});
+
+ipcMain.handle("repair-problems", async (_event, ids: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || !Array.isArray(ids)) return { success: false, done: 0, failed: 0, error: "No SPT instance configured." };
+  // Mexer em pasta de mod com o jogo ou o servidor abertos falha pela metade.
+  if (await jogoOuServidorAbertos()) {
+    return { success: false, done: 0, failed: ids.length, error: "Close the game and the SPT server before repairing the installation." };
+  }
+  return filaDownloads.exclusive(() => {
+    let done = 0;
+    let failed = 0;
+    let error: string | undefined;
+    for (const id of ids) {
+      if (typeof id !== "string" || id.length > 600) continue;
+      const r = repairProblem(sptPath, getServerRoot()!, id);
+      if (r.success) done++;
+      else {
+        failed++;
+        error ??= r.error;
+      }
+    }
+    return { success: failed === 0, done, failed, error };
+  });
+});
+
+ipcMain.handle("list-quarantine", () => {
+  const sptPath = store.get("sptPath");
+  return sptPath ? listQuarantine(sptPath) : [];
+});
+
+ipcMain.handle("restore-quarantine", (_event, id: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof id !== "string") return { success: false, message: "No SPT instance configured." };
+  return filaDownloads.exclusive(() => restoreQuarantine(sptPath, id));
+});
+
+ipcMain.handle("empty-quarantine", (_event, id: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return { success: false, removed: 0 };
+  return filaDownloads.exclusive(() => emptyQuarantine(sptPath, typeof id === "string" ? id : undefined));
 });
 
 ipcMain.handle("export-profile", async () => {

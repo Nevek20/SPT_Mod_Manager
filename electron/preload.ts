@@ -83,6 +83,11 @@ contextBridge.exposeInMainWorld("modManagerAPI", {
   setHardwareAcceleration: (ligada: boolean) => ipcRenderer.invoke("set-hardware-acceleration", ligada),
   ackGpuNotice: () => ipcRenderer.invoke("ack-gpu-notice"),
   relaunchApp: () => ipcRenderer.invoke("relaunch-app"),
+  checkInstallation: (rapida: boolean) => ipcRenderer.invoke("check-installation", rapida),
+  repairProblems: (ids: string[]) => ipcRenderer.invoke("repair-problems", ids),
+  listQuarantine: () => ipcRenderer.invoke("list-quarantine"),
+  restoreQuarantine: (id: string) => ipcRenderer.invoke("restore-quarantine", id),
+  emptyQuarantine: (id?: string) => ipcRenderer.invoke("empty-quarantine", id),
   getLaunchTargets: () => ipcRenderer.invoke("get-launch-targets"),
   launchSpt: (alvo: "server" | "launcher") => ipcRenderer.invoke("launch-spt", alvo),
   setManualForgeMatch: (folderName: string, referencia: string, versao?: string) =>

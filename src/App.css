@@ -3192,3 +3192,65 @@ details.upd-section > summary:hover {
 .toast {
   cursor: pointer;
 }
+
+/* ---- Verificar e reparar a instalação ---- */
+/* Selo discreto no resumo: só aparece se a checagem rápida achou erro/aviso. */
+.health-chip {
+  padding: 2px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.health-chip:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.health-row .upd-name > span:first-child {
+  white-space: normal;
+}
+
+.health-row .health-hint {
+  white-space: normal;
+  color: var(--text-muted, var(--text-faint));
+}
+
+.health-path {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+}
+
+.health-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--text-faint);
+}
+
+.health-dot.health-error {
+  background: var(--danger-strong);
+}
+
+.health-dot.health-warning {
+  background: var(--accent);
+}
+
+.health-panel .link-button {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--danger-strong);
+  text-decoration: underline;
+  cursor: pointer;
+  font-size: inherit;
+}
+
+.health-row {
+  grid-template-columns: minmax(0, 1fr) 0 auto;
+}

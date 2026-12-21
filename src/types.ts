@@ -52,6 +52,33 @@ export interface ModInfo {
   versionManual?: boolean;
 }
 
+/** Problema achado pela verificação da instalação (electron/health.ts). */
+export interface HealthProblem {
+  id: string;
+  kind:
+    | "client-in-server-folder"
+    | "server-in-client-folder"
+    | "nested-too-deep"
+    | "ghost-user-mods"
+    | "duplicate-folders"
+    | "duplicate-guid"
+    | "spt-core-mismatch"
+    | "leftover-temp";
+  severity: "error" | "warning" | "info";
+  params: Record<string, string>;
+  paths: string[];
+  hasFix: boolean;
+}
+
+export interface QuarantineItem {
+  id: string;
+  name: string;
+  original: string;
+  originalRel: string;
+  motivo: string;
+  quando: string;
+}
+
 /** Perfil de mods, como a lista do seletor mostra. */
 export interface ModProfileSummary {
   id: string;
@@ -334,6 +361,12 @@ export interface ModManagerAPI {
   setHardwareAcceleration: (ligada: boolean) => Promise<{ success: boolean }>;
   ackGpuNotice: () => Promise<void>;
   relaunchApp: () => Promise<{ success: boolean; message?: string }>;
+  /** Verificação da instalação: rápida = só o que dá pra ver listando pastas. */
+  checkInstallation: (rapida: boolean) => Promise<HealthProblem[]>;
+  repairProblems: (ids: string[]) => Promise<{ success: boolean; done: number; failed: number; error?: string }>;
+  listQuarantine: () => Promise<QuarantineItem[]>;
+  restoreQuarantine: (id: string) => Promise<{ success: boolean; message: string }>;
+  emptyQuarantine: (id?: string) => Promise<{ success: boolean; removed: number }>;
   /** Quais executáveis existem nesta instância. */
   getLaunchTargets: () => Promise<{ server: boolean; launcher: boolean }>;
   launchSpt: (alvo: "server" | "launcher") => Promise<{ success: boolean; message: string }>;
