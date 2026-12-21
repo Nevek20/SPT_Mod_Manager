@@ -582,6 +582,8 @@ const pt: Dict = {
   "health.server-in-client-folder.hint": "Ali ele não carrega. A correção move para {to}.",
   "health.duplicate-guid": "Mesmo mod instalado duas vezes: {names}",
   "health.duplicate-guid.hint": "Os dois têm o ID {guid} e só um carrega. Se as versões forem diferentes, a correção manda a mais velha ({older}) para a quarentena.",
+  "health.empty-patcher": "Pasta de prepatcher sem arquivo: {name}",
+  "health.empty-patcher.hint": "Sobra de um mod removido. O servidor do SPT para de abrir com \"Failed to locate an enum prepatch JSON file\". A correção tira a pasta.",
   "health.spt-core-mismatch": "Cliente do SPT ({core}) e servidor ({server}) são de versões diferentes",
   "health.spt-core-mismatch.hint": "Isso quebra o jogo. Reinstale o SPT da mesma versão; não há correção automática.",
 };
@@ -1125,6 +1127,8 @@ const en: Dict = {
   "health.server-in-client-folder.hint": "It won't load there. The fix moves it to {to}.",
   "health.duplicate-guid": "Same mod installed twice: {names}",
   "health.duplicate-guid.hint": "Both have the ID {guid} and only one loads. If the versions differ, the fix moves the older one ({older}) to quarantine.",
+  "health.empty-patcher": "Prepatcher folder with no file: {name}",
+  "health.empty-patcher.hint": "Leftover from a removed mod. The SPT server stops starting with \"Failed to locate an enum prepatch JSON file\". The fix removes the folder.",
   "health.spt-core-mismatch": "SPT client ({core}) and server ({server}) are different versions",
   "health.spt-core-mismatch.hint": "This breaks the game. Reinstall SPT with matching versions; there's no automatic fix.",
 };
@@ -1654,6 +1658,8 @@ const zh: Dict = {
   "health.server-in-client-folder.hint": "放在那里不会加载。修复会把它移到 {to}。",
   "health.duplicate-guid": "同一个模组装了两次：{names}",
   "health.duplicate-guid.hint": "两者的 ID 都是 {guid}，只会加载一个。如果版本不同，修复会把较旧的（{older}）移入隔离区。",
+  "health.empty-patcher": "预补丁文件夹中没有文件：{name}",
+  "health.empty-patcher.hint": "已移除模组的残留。SPT 服务器会因“Failed to locate an enum prepatch JSON file”而无法启动。修复会移除该文件夹。",
   "health.spt-core-mismatch": "SPT 客户端（{core}）和服务端（{server}）版本不一致",
   "health.spt-core-mismatch.hint": "这会导致游戏出错。请重新安装相同版本的 SPT；没有自动修复。",
 };
@@ -2173,6 +2179,8 @@ const ru: Dict = {
   "health.server-in-client-folder.hint": "Там он не загрузится. Исправление перенесёт его в {to}.",
   "health.duplicate-guid": "Один и тот же мод установлен дважды: {names}",
   "health.duplicate-guid.hint": "У обоих ID {guid}, загрузится только один. Если версии разные, исправление отправит старую ({older}) в карантин.",
+  "health.empty-patcher": "Папка препатчера без файла: {name}",
+  "health.empty-patcher.hint": "Остаток удалённого мода. Сервер SPT перестаёт запускаться с ошибкой «Failed to locate an enum prepatch JSON file». Исправление убирает папку.",
   "health.spt-core-mismatch": "Клиент SPT ({core}) и сервер ({server}) разных версий",
   "health.spt-core-mismatch.hint": "Это ломает игру. Переустановите SPT одной версии; автоматического исправления нет.",
 };
@@ -2692,6 +2700,8 @@ const fr: Dict = {
   "health.server-in-client-folder.hint": "Il ne se charge pas là. La correction le déplace vers {to}.",
   "health.duplicate-guid": "Même mod installé deux fois : {names}",
   "health.duplicate-guid.hint": "Les deux ont l'ID {guid} et un seul est chargé. Si les versions diffèrent, la correction met la plus ancienne ({older}) en quarantaine.",
+  "health.empty-patcher": "Dossier de prépatch sans fichier : {name}",
+  "health.empty-patcher.hint": "Reste d'un mod retiré. Le serveur SPT ne démarre plus, avec « Failed to locate an enum prepatch JSON file ». La correction retire le dossier.",
   "health.spt-core-mismatch": "Client SPT ({core}) et serveur ({server}) de versions différentes",
   "health.spt-core-mismatch.hint": "Cela casse le jeu. Réinstallez SPT avec la même version ; pas de correction automatique.",
 };
@@ -3211,6 +3221,8 @@ const ja: Dict = {
   "health.server-in-client-folder.hint": "そこでは読み込まれません。修正で {to} へ移動します。",
   "health.duplicate-guid": "同じMODが2回インストールされています：{names}",
   "health.duplicate-guid.hint": "どちらもID {guid} で、読み込まれるのは片方だけです。バージョンが違う場合、修正で古い方（{older}）を隔離フォルダーへ移します。",
+  "health.empty-patcher": "ファイルのないプリパッチャーフォルダー：{name}",
+  "health.empty-patcher.hint": "削除したMODの残りです。SPTサーバーが「Failed to locate an enum prepatch JSON file」で起動しなくなります。修正でフォルダーを取り除きます。",
   "health.spt-core-mismatch": "SPT クライアント（{core}）とサーバー（{server}）のバージョンが違います",
   "health.spt-core-mismatch.hint": "ゲームが壊れます。同じバージョンの SPT を入れ直してください。自動修正はありません。",
 };
@@ -3730,6 +3742,8 @@ const de: Dict = {
   "health.server-in-client-folder.hint": "Dort lädt er nicht. Die Korrektur verschiebt ihn nach {to}.",
   "health.duplicate-guid": "Derselbe Mod ist doppelt installiert: {names}",
   "health.duplicate-guid.hint": "Beide haben die ID {guid}, nur einer wird geladen. Bei unterschiedlichen Versionen verschiebt die Korrektur die ältere ({older}) in die Quarantäne.",
+  "health.empty-patcher": "Prepatcher-Ordner ohne Datei: {name}",
+  "health.empty-patcher.hint": "Rest eines entfernten Mods. Der SPT-Server startet nicht mehr („Failed to locate an enum prepatch JSON file“). Die Korrektur entfernt den Ordner.",
   "health.spt-core-mismatch": "SPT-Client ({core}) und Server ({server}) haben verschiedene Versionen",
   "health.spt-core-mismatch.hint": "Das macht das Spiel kaputt. Installiere SPT in passender Version neu; keine automatische Korrektur.",
 };

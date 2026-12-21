@@ -377,6 +377,13 @@ const CLIENT_PLUGINS_DISABLED_DIR = ["BepInEx", "plugins.disabled"];
 // patchers/), e desabilitar só o plugin deixava o patcher ativo — pior que não desabilitar,
 // porque o mod fica meio ligado.
 const CLIENT_PATCHERS_DIR = ["BepInEx", "patchers"];
+/**
+ * Prepatchers de mod de SERVIDOR (SPT 4.x): user/patchers/<GUID do mod>/<algo>.json.
+ * O servidor percorre TODA pasta daqui antes de carregar qualquer mod, e uma
+ * pasta sem .json derruba ele ("Failed to locate an enum prepatch JSON file
+ * for mod"). Ver SPTarkov.Server/Modding/ModLoader.cs (LoadPrepatchesForPrepatchPass).
+ */
+export const SERVER_PATCHERS_DIR = ["user", "patchers"];
 const CLIENT_PATCHERS_DISABLED_DIR = ["BepInEx", "patchers.disabled"];
 
 /**
@@ -1533,6 +1540,82 @@ function resolveManifestFilePath(clientRoot: string, serverRoot: string, relPath
   return path.join(base, relPath);
 }
 
+/**
+ * Depois de apagar um arquivo solto, apaga as pastas que ficaram vazias,
+ * subindo até dois níveis abaixo da raiz (user/patchers, BepInEx/config...),
+ * que ficam. Uma pasta vazia em user/patchers/<GUID> derruba o servidor do SPT
+ * 4 (relato do urmom2221 com o ISB Special Forces): o arquivo saía, a pasta não.
+ */
+export function podarPastasVazias(dir: string, raizes: string[]): void {
+  const ordenadas = [...new Set(raizes.map((r) => path.resolve(r)))].sort((a, b) => b.length - a.length);
+  let atual = path.resolve(dir);
+  for (let i = 0; i < 30; i++) {
+    const raiz = ordenadas.find((r) => atual.startsWith(r + path.sep));
+    if (!raiz) return;
+    if (path.relative(raiz, atual).split(path.sep).filter(Boolean).length < 3) return;
+    try {
+      if (fs.readdirSync(atual).length > 0) return;
+      fs.rmdirSync(atual);
+    } catch {
+      return;
+    }
+    atual = path.dirname(atual);
+  }
+}
+
+function apagarArquivoSolto(clientRoot: string, serverRoot: string, relPath: string): boolean {
+  const alvo = resolveManifestFilePath(clientRoot, serverRoot, relPath);
+  if (!fs.existsSync(alvo)) {
+    podarPastasVazias(path.dirname(alvo), [clientRoot, serverRoot]);
+    return false;
+  }
+  fs.rmSync(alvo, { force: true });
+  podarPastasVazias(path.dirname(alvo), [clientRoot, serverRoot]);
+  return true;
+}
+
+/**
+ * Remove o prepatcher (user/patchers/<GUID>) de um mod de servidor que saiu.
+ * Não mexe se outra pasta de mod de servidor, ativa ou desativada, declara o
+ * mesmo GUID: aí o prepatcher é dela também. Devolve quantas pastas saíram.
+ */
+export function removerPatcherDoServidor(serverRoot: string, guid: string | undefined): number {
+  if (!guid || !/^[A-Za-z0-9_.-]+$/.test(guid)) return 0;
+  const g = guid.toLowerCase();
+  for (const partes of [SERVER_MODS_DIR, SERVER_MODS_DISABLED_DIR]) {
+    const base = p(serverRoot, partes);
+    let nomes: string[] = [];
+    try {
+      nomes = fs.readdirSync(base);
+    } catch {
+      continue;
+    }
+    for (const nome of nomes) {
+      const pasta = path.join(base, nome);
+      try {
+        if (!fs.statSync(pasta).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      if (readModMetadata(pasta, "server").guid?.toLowerCase() === g) return 0;
+    }
+  }
+  let removidas = 0;
+  const base = p(serverRoot, SERVER_PATCHERS_DIR);
+  let entradas: fs.Dirent[] = [];
+  try {
+    entradas = fs.readdirSync(base, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const e of entradas) {
+    if (!e.isDirectory() || e.name.toLowerCase() !== g) continue;
+    fs.rmSync(path.join(base, e.name), { recursive: true, force: true });
+    removidas++;
+  }
+  return removidas;
+}
+
 export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
   const registry = loadRegistry(clientRoot);
   const registryIds = new Set(registry.map((r) => r.id));
@@ -2559,11 +2642,7 @@ export function uninstallMod(
     }
     let removedCount = 0;
     for (const relPath of files) {
-      const target = resolveManifestFilePath(clientRoot, serverRoot, relPath);
-      if (fs.existsSync(target)) {
-        fs.rmSync(target, { force: true });
-        removedCount++;
-      }
+      if (apagarArquivoSolto(clientRoot, serverRoot, relPath)) removedCount++;
     }
     removeManifestEntry(clientRoot, mod.id);
     removeFromRegistry(clientRoot, mod.id);
@@ -2593,10 +2672,22 @@ export function uninstallMod(
     return { success: true, message: "Duplicate copy removed. The other copy is still installed." };
   }
 
+  // O GUID sai do DLL ANTES de apagar a pasta: é ele que dá nome ao prepatcher
+  // do servidor (user/patchers/<GUID>), que mora fora da pasta do mod.
+  const guidDoServidor = isServer ? readModMetadata(target, "server").guid : undefined;
+
   try {
     fs.rmSync(target, { recursive: true, force: true });
   } catch (err) {
     return { success: false, message: mensagemDeMovimento(mod.id, err) };
+  }
+
+  if (isServer) {
+    try {
+      removerPatcherDoServidor(serverRoot, guidDoServidor);
+    } catch {
+      // em uso: a checagem da instalação acha a sobra depois
+    }
   }
 
   // Prepatchers do mod saem junto na remoção — nas duas pastas, já que o mod pode estar
@@ -2643,11 +2734,7 @@ export function uninstallMod(
   if (orphanEntry && !siblingsStillInstalled) {
     const manifest = loadManifest(clientRoot);
     for (const relPath of manifest[orphanEntry.id] ?? []) {
-      const linkedTarget = resolveManifestFilePath(clientRoot, serverRoot, relPath);
-      if (fs.existsSync(linkedTarget)) {
-        fs.rmSync(linkedTarget, { force: true });
-        linkedFilesRemoved++;
-      }
+      if (apagarArquivoSolto(clientRoot, serverRoot, relPath)) linkedFilesRemoved++;
     }
     removeManifestEntry(clientRoot, orphanEntry.id);
     removeFromRegistry(clientRoot, orphanEntry.id);

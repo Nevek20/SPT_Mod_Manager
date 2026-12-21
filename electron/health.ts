@@ -34,7 +34,8 @@ export type ProblemKind =
   | "duplicate-folders"
   | "duplicate-guid"
   | "spt-core-mismatch"
-  | "leftover-temp";
+  | "leftover-temp"
+  | "empty-patcher";
 
 export type Acao =
   | { tipo: "mover"; de: string; para: string }
@@ -257,6 +258,27 @@ export function checkInstallation(clientRoot: string, serverRoot: string, opcoes
         acoes: [{ tipo: "apagar", caminho: alvo }]
       });
     }
+  }
+
+  // --- prepatcher de servidor sem .json ---
+  // O servidor do SPT 4 lê toda pasta de user/patchers antes de qualquer mod, e
+  // uma sem .json no primeiro nível derruba ele: "Failed to locate an enum
+  // prepatch JSON file for mod: <GUID>". Acontece quando o mod sai e a pasta
+  // fica (era o que o app fazia até a 0.8.x). Barato: entra na checagem rápida.
+  const patchers = path.join(serverRoot, "user", "patchers");
+  for (const e of listar(patchers)) {
+    if (!e.isDirectory()) continue;
+    const pasta = path.join(patchers, e.name);
+    if (listar(pasta).some((f) => f.isFile() && /\.json$/i.test(f.name))) continue;
+    problemas.push({
+      id: `empty-patcher:${rel(clientRoot, pasta)}`,
+      kind: "empty-patcher",
+      severity: "error",
+      params: { name: e.name },
+      paths: [rel(clientRoot, pasta)],
+      // Vazia de verdade: apaga. Com qualquer arquivo dentro, vai pra quarentena.
+      acoes: [temConteudo(pasta) ? { tipo: "quarentena", caminho: pasta, motivo: "empty-patcher" } : { tipo: "apagar", caminho: pasta }]
+    });
   }
 
   if (opcoes.rapida) return problemas;

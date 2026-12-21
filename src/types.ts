@@ -65,7 +65,8 @@ export interface HealthProblem {
     | "duplicate-folders"
     | "duplicate-guid"
     | "spt-core-mismatch"
-    | "leftover-temp";
+    | "leftover-temp"
+    | "empty-patcher";
   severity: "error" | "warning" | "info";
   params: Record<string, string>;
   paths: string[];
