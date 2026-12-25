@@ -2601,7 +2601,7 @@ export function _copiarArquivo(src: string, dest: string): void {
   }
 }
 
-function copyRecursive(src: string, dest: string) {
+export function copyRecursive(src: string, dest: string) {
   ensureDir(dest);
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const srcPath = path.join(src, entry.name);
@@ -3725,7 +3725,7 @@ export function parseForgeModReference(entrada: string): { id?: number; slug?: s
 }
 
 /** Confirma na fonte ativa que o mod existe, pelo id ou pelo slug exato. */
-async function resolverReferenciaForge(ref: { id?: number; slug?: string }): Promise<{ id: number; name: string } | null> {
+export async function resolverReferenciaForge(ref: { id?: number; slug?: string }): Promise<{ id: number; name: string } | null> {
   const budget = newForgeBudget(2);
   const url = new URL(`${activeSource.apiBase}/mods`);
   if (ref.id) url.searchParams.set("filter[id]", String(ref.id));

@@ -28,7 +28,14 @@ import {
   newCategoryId,
   forgeIdOf
 } from "./modCategories";
-import type { CustomCategories, ModProfileSummary, ProfileSwitchResult } from "./types";
+import type {
+  CustomCategories,
+  ModProfileSummary,
+  PendingTransferItem,
+  ProfileSwitchResult,
+  TransferPreview,
+  TransferPreviewRow
+} from "./types";
 import { CompatFilter, sptConstraintFor, minorLabel } from "./browseFilters";
 import {
   TEMAS,
@@ -743,6 +750,18 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   // "Vincular à página do mod" (pedido do raydenx).
   const [perfis, setPerfis] = useState<{ active: string; profiles: ModProfileSummary[] } | null>(null);
+  const [pending, setPending] = useState<PendingTransferItem[]>([]);
+  const [waitingOpen, setWaitingOpen] = useState(false);
+  const [transferPreview, setTransferPreview] = useState<TransferPreview | null>(null);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [copiedPendingKey, setCopiedPendingKey] = useState<string | null>(null);
+  const [pendingLink, setPendingLink] = useState<{ key: string; name: string; ref: string; saving: boolean } | null>(null);
+  const [portPicker, setPortPicker] = useState<{
+    key: string;
+    name: string;
+    loading: boolean;
+    candidates: { id: number; name: string; slug: string; author: string; version?: string; best: boolean }[];
+  } | null>(null);
   // Caixa de texto genérica (nome de perfil novo, renomear perfil).
   const [pedido, setPedido] = useState<{
     titulo: string;
@@ -1432,7 +1451,10 @@ export default function App() {
       if (instance?.path) {
         refreshMods();
         window.modManagerAPI.getLaunchTargets().then(setLaunchTargets);
-        window.modManagerAPI.listProfiles().then(setPerfis);
+        window.modManagerAPI.listProfiles().then((p) => {
+          setPerfis(p);
+          void window.modManagerAPI.listPending(p.active).then(setPending);
+        });
         setSptVersion(await window.modManagerAPI.getSptVersion());
         // A escolha do usuário vem PRIMEIRO. A detecção é palpite bom, mas quem
         // roda 4.0.13 de propósito (mais mods disponíveis) precisa que a escolha
@@ -1731,6 +1753,13 @@ export default function App() {
     return () => window.removeEventListener("keydown", aoTeclar);
   }, []);
 
+  useEffect(() => {
+    setWaitingOpen(false);
+  }, [perfis?.active]);
+  useEffect(() => {
+    if (pending.length === 0) setWaitingOpen(false);
+  }, [pending.length]);
+
   async function handleLaunch(alvo: "server" | "launcher") {
     const r = await window.modManagerAPI.launchSpt(alvo);
     pushToast(tMsg(r.message), r.success, r.message);
@@ -1791,7 +1820,9 @@ export default function App() {
 
   // ---- Perfis de mods (ver electron/profiles.ts) ----
   async function carregarPerfis() {
-    setPerfis(await window.modManagerAPI.listProfiles());
+    const p = await window.modManagerAPI.listProfiles();
+    setPerfis(p);
+    setPending(await window.modManagerAPI.listPending(p.active));
   }
 
   /**
@@ -1870,6 +1901,10 @@ export default function App() {
 
   async function trocarPerfil(id: string) {
     if (!perfis || id === perfis.active || mutating) return;
+    if (transferBusy || pending.some((p) => p.status === "installing")) {
+      pushToast(t("transfer.blockedSwitch"), false);
+      return;
+    }
     setMutating(true);
     let r: ProfileSwitchResult;
     try {
@@ -1931,6 +1966,200 @@ export default function App() {
     if (trocar) await trocarPerfil(result.id);
   }
 
+  const transferLock = transferBusy || pending.some((p) => p.status === "installing");
+
+  async function instalarTransfer(rows: TransferPreviewRow[]) {
+    const comLink = rows.filter((r) => r.downloadLink);
+    if (comLink.length === 0 || !perfis) return;
+    const extras: { name: string; link: string; id?: number; version?: string; guid?: string; author?: string }[] = [];
+    const seen = new Set<number>(comLink.map((r) => r.modId).filter((id): id is number => typeof id === "number"));
+    for (const row of comLink) {
+      if (!row.modId || !row.version) continue;
+      const deps = await window.modManagerAPI.fetchModDependencies(row.modId, row.version);
+      for (const d of deps) {
+        if (d.status === "installed" || d.conflict || !d.downloadLink) continue;
+        if (d.id && seen.has(d.id)) continue;
+        if (d.id) seen.add(d.id);
+        extras.push({ name: d.name, link: d.downloadLink, id: d.id || undefined, version: d.version, guid: d.guid });
+      }
+    }
+    const instalarExtras = extras.length === 0 || (await confirmar(t("transfer.installDeps", { count: extras.length })));
+    const chain = [
+      ...(instalarExtras ? extras : []),
+      ...comLink.map((row) => ({
+        name: row.forgeName ?? row.name,
+        link: row.downloadLink!,
+        id: row.modId,
+        version: row.version,
+        guid: row.guid,
+        author: row.author,
+        key: row.key
+      }))
+    ];
+    const previousKeys = new Set(mods.map(selectionKey));
+    const ids = chain.map(() => novoJobId());
+    const results = await Promise.all(
+      chain.map((c, i) =>
+        installArchiveWithConfirmFlow(
+          window.modManagerAPI.installForgeMod(
+            ids[i],
+            c.link,
+            c.name,
+            { id: c.id, name: c.name, version: c.version, guid: c.guid, author: c.author },
+            i > 0 ? [ids[i - 1]] : []
+          )
+        )
+      )
+    );
+    const mains = instalarExtras ? extras.length : 0;
+    for (let i = mains; i < chain.length; i++) {
+      const row = comLink[i - mains];
+      const result = results[i];
+      registrarFimDownload(ids[i], chain[i].name, result);
+      if (result.success) await window.modManagerAPI.removePending(perfis.active, row.key);
+      else if (!result.cancelled) await window.modManagerAPI.setPendingStatus(perfis.active, row.key, "failed", result.message);
+    }
+    if (results.some((r) => r.success)) {
+      const updated = await refreshMods();
+      checkForgeForNewMods(previousKeys, updated);
+    }
+  }
+
+  async function handleImportTransfer() {
+    const prev = await window.modManagerAPI.previewTransfer();
+    if (!prev.success) {
+      if (prev.message && prev.message !== "Cancelled.") pushToast(tMsg(prev.message), false, prev.message);
+      return;
+    }
+    setTransferPreview(prev);
+  }
+
+  async function handleConfirmTransfer() {
+    if (!transferPreview?.sourcePath || !perfis) return;
+    setTransferBusy(true);
+    const r = await window.modManagerAPI.startTransfer(transferPreview.sourcePath, perfis.active);
+    setTransferPreview(null);
+    if (!r.success) {
+      setTransferBusy(false);
+      pushToast(tMsg(r.message), false, r.message);
+      return;
+    }
+    pushToast(
+      t("transfer.started", { copied: r.copied.length, install: r.toInstall.length, wait: r.pending.length }),
+      true
+    );
+    await instalarTransfer(r.toInstall);
+    setPending(await window.modManagerAPI.listPending(perfis.active));
+    setTransferBusy(false);
+    await refreshMods();
+    await carregarPerfis();
+  }
+
+  async function handleRecheckPending(keys?: string[]) {
+    if (!perfis) return;
+    setTransferBusy(true);
+    const r = await window.modManagerAPI.recheckPending(perfis.active, keys);
+    setPending(r.pending);
+    await instalarTransfer(r.toInstall);
+    setPending(await window.modManagerAPI.listPending(perfis.active));
+    setTransferBusy(false);
+    await refreshMods();
+  }
+
+  async function handleCopyPendingName(item: PendingTransferItem) {
+    const nome = item.forgeName || item.name;
+    const r = await window.modManagerAPI.copyText(nome);
+    if (r.success) {
+      setCopiedPendingKey(item.key);
+      window.setTimeout(() => setCopiedPendingKey(null), 1500);
+    }
+  }
+
+  async function handleRemovePending(key: string) {
+    if (!perfis) return;
+    await window.modManagerAPI.removePending(perfis.active, key);
+    setPending(await window.modManagerAPI.listPending(perfis.active));
+  }
+
+  async function handlePickPort(item: PendingTransferItem) {
+    if (!perfis || item.status === "installing") return;
+    if (!item.forgeId && !item.guid) {
+      pushToast(t("transfer.needPageLink"), false);
+      return;
+    }
+    setPortPicker({ key: item.key, name: item.forgeName || item.name, loading: true, candidates: [] });
+    const r = await window.modManagerAPI.suggestPorts(perfis.active, item.key);
+    if (!r.success) {
+      setPortPicker(null);
+      const reason =
+        r.reason === "empty-stem" ? "transfer.emptyStem" : r.reason === "not-found" ? "transfer.noPorts" : "transfer.needPageLink";
+      pushToast(t(reason), false);
+      return;
+    }
+    if (r.candidates.length === 0) {
+      setPortPicker(null);
+      pushToast(t("transfer.noPorts"), false);
+      return;
+    }
+    setPortPicker({ key: item.key, name: item.forgeName || item.name, loading: false, candidates: r.candidates });
+  }
+
+  async function confirmPortPick(modId: number) {
+    if (!portPicker || !perfis) return;
+    setPortPicker({ ...portPicker, loading: true });
+    const r = await window.modManagerAPI.linkPending(perfis.active, portPicker.key, `/mod/${modId}`);
+    setPortPicker(null);
+    if (!r.success) {
+      pushToast(tMsg(r.message), false, r.message);
+      return;
+    }
+    setPending(r.pending);
+    setTransferBusy(true);
+    await instalarTransfer(r.toInstall);
+    setPending(await window.modManagerAPI.listPending(perfis.active));
+    setTransferBusy(false);
+    await refreshMods();
+  }
+
+  async function confirmPendingLink() {
+    if (!pendingLink || !perfis || pendingLink.saving) return;
+    setPendingLink({ ...pendingLink, saving: true });
+    const r = await window.modManagerAPI.linkPending(perfis.active, pendingLink.key, pendingLink.ref);
+    if (!r.success) {
+      setPendingLink({ ...pendingLink, saving: false });
+      pushToast(tMsg(r.message), false, r.message);
+      return;
+    }
+    setPendingLink(null);
+    setPending(r.pending);
+    setTransferBusy(true);
+    await instalarTransfer(r.toInstall);
+    setPending(await window.modManagerAPI.listPending(perfis.active));
+    setTransferBusy(false);
+    await refreshMods();
+  }
+
+  async function handleCopyFromOther(kind: "configs" | "saves" | "keybinds") {
+    const pasta = await window.modManagerAPI.pickSptFolder();
+    if (!pasta.success || !pasta.path) {
+      if (pasta.message && pasta.message !== "Cancelled.") pushToast(tMsg(pasta.message), false, pasta.message);
+      return;
+    }
+    if (kind === "keybinds") {
+      const kb = await window.modManagerAPI.copyKeybinds(pasta.path);
+      if (kb.success) {
+        const missing = kb.missing?.length ? " " + t("transfer.keybindsMissing", { names: kb.missing.join(", ") }) : "";
+        pushToast(t("transfer.keybindsReport", { count: kb.transferred ?? 0 }) + missing, true);
+      } else {
+        pushToast(tMsg(kb.message), false, kb.message);
+      }
+      return;
+    }
+    if (kind === "configs" && !(await confirmar(t("transfer.confirmConfigs")))) return;
+    if (kind === "saves" && !(await confirmar(t("transfer.confirmSaves")))) return;
+    const r = kind === "configs" ? await window.modManagerAPI.copyConfigs(pasta.path) : await window.modManagerAPI.copySaves(pasta.path);
+    pushToast(tMsg(r.message), r.success, r.success ? undefined : r.message);
+  }
 
   async function handleDetectConflicts() {
     setCheckingConflicts(true);
@@ -2843,7 +3072,7 @@ export default function App() {
               <select
                 className="profile-select"
                 value={perfis.active}
-                disabled={mutating}
+                disabled={mutating || transferLock}
                 onChange={(e) => void trocarPerfil(e.target.value)}
                 title={t("profiles.selectTitle")}
               >
@@ -2890,6 +3119,107 @@ export default function App() {
               <span className="filter-separator" />
               <button onClick={handleExportList} title={t("profiles.exportTitle")}>{t("profiles.export")}</button>
               <button onClick={() => void handleImportList()} title={t("profiles.importTitle")}>{t("profiles.import")}</button>
+              <button
+                onClick={() => void handleImportTransfer()}
+                disabled={mutating || transferBusy}
+                title={t("transfer.importListTitle")}
+              >
+                {t("transfer.importList")}
+              </button>
+              <span className="filter-separator" />
+              <select
+                className="profile-copy-menu"
+                value=""
+                disabled={mutating || transferBusy}
+                onChange={(e) => {
+                  const kind = e.target.value;
+                  e.target.value = "";
+                  if (kind === "configs" || kind === "saves" || kind === "keybinds") {
+                    void handleCopyFromOther(kind);
+                  }
+                }}
+              >
+                <option value="">{t("transfer.copyMenu")}</option>
+                <option value="configs" title={t("transfer.copyConfigsTitle")}>
+                  {t("transfer.copyConfigs")}
+                </option>
+                <option value="saves" title={t("transfer.copySavesTitle")}>
+                  {t("transfer.copySaves")}
+                </option>
+                <option value="keybinds" title={t("transfer.copyKeybindsTitle")}>
+                  {t("transfer.copyKeybinds")}
+                </option>
+              </select>
+              {pending.length > 0 && (
+                <>
+                  <button
+                    onClick={() => void handleRecheckPending()}
+                    disabled={transferBusy}
+                    title={t("transfer.checkNowTitle")}
+                  >
+                    {t("transfer.checkNow")}
+                  </button>
+                  <button
+                    onClick={() => setWaitingOpen((open) => !open)}
+                    title={t("transfer.waitingHint")}
+                  >
+                    {t("transfer.waitingButton", {
+                      count: pending.filter((p) => p.status === "waiting").length
+                    })}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {waitingOpen && pending.length > 0 && (
+            <div className="waiting-panel">
+              <p className="waiting-hint">{t("transfer.waitingHint")}</p>
+              <ul className="waiting-list">
+                {pending.map((item) => (
+                  <li key={item.key} className="waiting-item">
+                    <div className="waiting-info">
+                      <span className="waiting-name">
+                        {item.forgeName || item.name}
+                        {!item.enabled ? ` (${t("transfer.enabledOff")})` : ""}
+                      </span>
+                      <span className={`waiting-status status-${item.status}`}>
+                        {t(
+                          item.status === "unmatched"
+                            ? "transfer.statusUnmatched"
+                            : item.status === "installing"
+                              ? "transfer.statusInstalling"
+                              : item.status === "failed"
+                                ? "transfer.statusFailed"
+                                : "transfer.statusWaiting"
+                        )}
+                      </span>
+                      <span className="waiting-checked">
+                        {item.lastCheckedAt
+                          ? t("transfer.lastChecked", { when: item.lastCheckedAt.replace("T", " ").slice(0, 19) })
+                          : t("transfer.lastCheckedNever")}
+                      </span>
+                    </div>
+                    <div className="waiting-actions">
+                      <button onClick={() => void handleCopyPendingName(item)}>
+                        {copiedPendingKey === item.key ? t("transfer.copied") : t("transfer.copyName")}
+                      </button>
+                      <button onClick={() => setPendingLink({ key: item.key, name: item.forgeName || item.name, ref: "", saving: false })}>
+                        {t("transfer.linkPage")}
+                      </button>
+                      {item.status !== "installing" && (
+                        <button onClick={() => void handlePickPort(item)} disabled={transferBusy}>
+                          {t("transfer.pickPort")}
+                        </button>
+                      )}
+                      <button onClick={() => void handleRecheckPending([item.key])} disabled={transferBusy}>
+                        {t("transfer.checkNow")}
+                      </button>
+                      <button onClick={() => void handleRemovePending(item.key)}>{t("transfer.remove")}</button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 
@@ -4110,6 +4440,118 @@ export default function App() {
                 }}
               >
                 {t("confirm.ok")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {transferPreview && (
+        <div className="modal-backdrop">
+          <div className="modal-box transfer-modal">
+            <div className="modal-header">
+              <strong>{t("transfer.previewTitle")}</strong>
+            </div>
+            <p className="compare-note">
+              {t("transfer.previewIntro", {
+                source: transferPreview.sourceVersion || "?",
+                target: transferPreview.targetVersion || "?"
+              })}
+            </p>
+            <p className="compare-note">
+              {transferPreview.copyPackages ? t("transfer.copyPackagesNote") : t("transfer.catalogOnlyNote")}
+            </p>
+            <ul className="transfer-preview-list">
+              {transferPreview.rows.map((row) => (
+                <li key={row.key}>
+                  <span>
+                    {row.forgeName || row.name}
+                    {!row.enabled ? ` (${t("transfer.enabledOff")})` : ""}
+                  </span>
+                  <span className={`transfer-action action-${row.action}`}>
+                    {t(
+                      row.action === "install"
+                        ? "transfer.actionInstall"
+                        : row.action === "waiting"
+                          ? "transfer.actionWaiting"
+                          : row.action === "unmatched"
+                            ? "transfer.actionUnmatched"
+                            : row.action === "already"
+                              ? "transfer.actionAlready"
+                              : row.action === "copy"
+                                ? "transfer.actionCopy"
+                                : "transfer.actionClash"
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <div className="confirm-structure-actions">
+              <button onClick={() => setTransferPreview(null)}>{t("transfer.cancel")}</button>
+              <button className="primary" disabled={transferBusy} onClick={() => void handleConfirmTransfer()}>
+                {t("transfer.confirm")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {portPicker && (
+        <div className="modal-backdrop">
+          <div className="modal-box transfer-modal">
+            <div className="modal-header">
+              <strong>{t("transfer.pickPortTitle")}</strong>
+            </div>
+            <p className="compare-note">{t("transfer.pickPortHint")}</p>
+            {!portPicker.loading && (
+              <ul className="port-pick-list">
+                {portPicker.candidates.map((c) => (
+                  <li key={c.id}>
+                    <button className="port-pick-item" disabled={transferBusy} onClick={() => void confirmPortPick(c.id)}>
+                      <span className="port-pick-name">
+                        {c.name}
+                        {c.best ? <span className="port-pick-best">{t("transfer.pickPortBest")}</span> : null}
+                      </span>
+                      <span className="port-pick-meta">
+                        {[c.author, c.version].filter(Boolean).join(" · ")}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="confirm-structure-actions">
+              <button onClick={() => setPortPicker(null)}>{t("transfer.cancel")}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingLink && (
+        <div className="modal-backdrop">
+          <div className="modal-box link-modal">
+            <div className="modal-header">
+              <strong>{t("link.title", { name: pendingLink.name })}</strong>
+            </div>
+            <p className="compare-note">{t("link.intro")}</p>
+            <label className="link-field">
+              <span>{t("link.refLabel")}</span>
+              <input
+                type="text"
+                autoFocus
+                value={pendingLink.ref}
+                placeholder={t("link.refPlaceholder")}
+                onChange={(e) => setPendingLink({ ...pendingLink, ref: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void confirmPendingLink();
+                  if (e.key === "Escape") setPendingLink(null);
+                }}
+              />
+            </label>
+            <div className="confirm-structure-actions">
+              <button onClick={() => setPendingLink(null)}>{t("confirm.abort")}</button>
+              <button className="primary" disabled={!pendingLink.ref.trim() || pendingLink.saving} onClick={() => void confirmPendingLink()}>
+                {pendingLink.saving ? t("link.saving") : t("link.save")}
               </button>
             </div>
           </div>

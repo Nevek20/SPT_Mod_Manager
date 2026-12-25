@@ -68,6 +68,13 @@ The app can also check for new versions of itself, so you don't have to come bac
 - Switching is blocked while the game or the SPT server is running, since their files are locked.
 - Export a profile to a file and import it on another PC, a fresh install or a friend's game: it carries each mod's version and catalogue ID, so the exact versions are downloaded. Mod lists exported by older versions still import, as a new profile.
 
+### Transfer between SPT installs
+- **Import list from another SPT folder** brings the *active* mod profile from a second install into this one. You pick the source with the system folder dialog; the current instance is always the target. It is the list of that profile, not every mod folder sitting on disk.
+- Same SPT line (`major.minor`, e.g. 3.11.4 → 3.11.5): packages are copied from the source disk. A folder that already exists is skipped, not overwritten.
+- Different SPT line (e.g. 3.11 → 4.0): files are not copied. The catalogue is searched for a compatible release; otherwise the mod goes on the **Waiting** list for this profile.
+- Waiting does not poll on its own. **Check now** looks up the catalogue; **Link to mod page** sets which catalogue page that row is; **Pick another port** lists other pages that share a maintainer and have a release for this SPT (reuploads / ports by another author).
+- **Copy** is separate from the list: **configs** and **SPT saves** overwrite from the other folder (same SPT line only); **keybinds** merge `Control.ini` by action name and work across lines. Copying is blocked while the game or the SPT server is running. Switching profiles is blocked while transfer installs are still downloading.
+
 ### Safety
 - SPT's own files (like `spt-core.dll`) are never listed or touched as if they were mods, and a mod that ships its own copy can't overwrite yours.
 - Archive entries are checked before extraction, so nothing can write outside the SPT folder.
@@ -124,6 +131,7 @@ All of them live in `<SPT server folder>/user/spt-mod-manager/` (on SPT 4.1, tha
 - `forge-match.json`: cached catalogue IDs for faster update checks, plus your manual links
 - `categories.json`: your custom categories and the cached catalogue categories
 - `profiles.json`: your mod profiles
+- `pending-transfer.json`: the waiting queue from a transfer, per mod profile
 
 ---
 
@@ -133,6 +141,8 @@ All of them live in `<SPT server folder>/user/spt-mod-manager/` (on SPT 4.1, tha
 - **Two mods can pin different versions of the same library.** Only one copy fits on disk, so the last one installed wins. The dependency dialog shows which other mods use a library before you update it.
 - **Reinstall asks for the file again.** Keeping every archive would double the disk space of your mods (a 3 GB mod would take 6 GB).
 - **Mods that aren't on the catalogue** can be installed and managed, but can't be checked for updates.
+- **Transfer does not copy packages across SPT lines.** A 3.11 mod on a 4.0 install is a catalogue download or a waiting row, not a file copy.
+- **Waiting is not checked on launch.** You press **Check now** when you want another look.
 - **Windows only**, for now.
 
 ---
@@ -162,6 +172,8 @@ electron/
   http.ts          network requests (Chromium network stack, with Node fallback)
   launch.ts        starts the SPT server and launcher
   profiles.ts      mod profiles (switch, export, import)
+  transfer.ts      transfer the active mod list between SPT installs
+  modStem.ts       name stem and port matching for waiting items
   peVersion.ts     reads the SPT version from SPT.Server.exe
 src/
   App.tsx          the UI

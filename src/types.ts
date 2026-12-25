@@ -235,6 +235,55 @@ export interface AppUpdateInfo {
   releaseName?: string;
 }
 
+export type PendingTransferStatus = "waiting" | "unmatched" | "installing" | "failed";
+export type TransferPreviewAction = "install" | "waiting" | "unmatched" | "already" | "copy" | "clash";
+
+export interface PendingTransferItem {
+  key: string;
+  name: string;
+  forgeName?: string;
+  guid?: string;
+  forgeId?: number;
+  forgeSourceKey?: string;
+  enabled: boolean;
+  status: PendingTransferStatus;
+  sourceSptVersion?: string;
+  lastCheckedAt?: string;
+  lastError?: string;
+}
+
+export interface TransferPreviewRow {
+  key: string;
+  name: string;
+  forgeName?: string;
+  enabled: boolean;
+  action: TransferPreviewAction;
+  guid?: string;
+  forgeId?: number;
+  downloadLink?: string;
+  version?: string;
+  author?: string;
+  modId?: number;
+}
+
+export interface TransferPreview {
+  success: boolean;
+  message: string;
+  copyPackages: boolean;
+  sourcePath?: string;
+  sourceVersion?: string;
+  targetVersion?: string;
+  rows: TransferPreviewRow[];
+}
+
+export interface TransferStartResult {
+  success: boolean;
+  message: string;
+  pending: PendingTransferItem[];
+  toInstall: TransferPreviewRow[];
+  copied: string[];
+}
+
 export interface ModManagerAPI {
   getSptPath: () => Promise<{ path: string; serverRoot: string; split: boolean } | null>;
   selectSptFolder: () => Promise<{ success: boolean; path?: string; serverRoot?: string; split?: boolean; message?: string }>;
@@ -260,6 +309,31 @@ export interface ModManagerAPI {
     modCount?: number;
     missingCount?: number;
   }>;
+  previewTransfer: () => Promise<TransferPreview>;
+  startTransfer: (sourcePath: string, profileId: string) => Promise<TransferStartResult>;
+  listPending: (profileId?: string) => Promise<PendingTransferItem[]>;
+  recheckPending: (profileId?: string, keys?: string[]) => Promise<{ pending: PendingTransferItem[]; toInstall: TransferPreviewRow[] }>;
+  removePending: (profileId: string, key: string) => Promise<{ success: boolean }>;
+  suggestPorts: (
+    profileId: string,
+    key: string
+  ) => Promise<{
+    success: boolean;
+    reason?: "need-link" | "empty-stem" | "not-found";
+    candidates: { id: number; name: string; slug: string; author: string; version?: string; best: boolean }[];
+  }>;
+  linkPending: (
+    profileId: string,
+    key: string,
+    referencia: string
+  ) => Promise<{ success: boolean; message: string; pending: PendingTransferItem[]; toInstall: TransferPreviewRow[] }>;
+  setPendingStatus: (profileId: string, key: string, status: PendingTransferStatus, lastError?: string) => Promise<{ success: boolean }>;
+  copyConfigs: (sourcePath: string) => Promise<{ success: boolean; message: string }>;
+  copySaves: (sourcePath: string) => Promise<{ success: boolean; message: string }>;
+  copyKeybinds: (
+    sourcePath: string
+  ) => Promise<{ success: boolean; message: string; transferred?: number; missing?: string[] }>;
+  pickSptFolder: () => Promise<{ success: boolean; path?: string; message?: string }>;
   getSptVersion: () => Promise<string | undefined>;
   detectConflicts: () => Promise<ConflictReport>;
   getSptSemver: () => Promise<string | undefined>;

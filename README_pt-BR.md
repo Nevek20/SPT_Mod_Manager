@@ -68,6 +68,13 @@ O app também verifica se saiu versão nova dele mesmo, então você não precis
 - A troca é bloqueada com o jogo ou o servidor do SPT abertos, porque os arquivos ficam travados.
 - Exporte um perfil pra um arquivo e importe em outro PC, numa instalação nova ou no jogo de um amigo: ele leva a versão e o ID do catálogo de cada mod, então as versões exatas são baixadas. Listas de mods exportadas por versões antigas continuam importando, como perfil novo.
 
+### Transferir entre instalações SPT
+- **Importar lista de outra pasta SPT** traz o perfil de mods *ativo* de uma segunda instalação pra esta. Você escolhe a origem no seletor de pasta do sistema; a instância atual é sempre o destino. É a lista daquele perfil, não toda pasta de mod que estiver no disco.
+- Mesma linha de SPT (`major.minor`, ex. 3.11.4 → 3.11.5): os pacotes são copiados do disco de origem. Pasta que já existe é pulada, não sobrescrita.
+- Linha de SPT diferente (ex. 3.11 → 4.0): os arquivos não são copiados. O catálogo é buscado por um release compatível; senão o mod entra na lista de **Espera** deste perfil.
+- A espera não consulta sozinha. **Verificar agora** olha o catálogo; **Vincular à página do mod** define qual página do catálogo é aquela linha; **Escolher outro port** lista outras páginas com o mesmo maintainer e um release pra este SPT (reupload / port de outro autor).
+- **Copiar** é separado da lista: **configs** e **saves do SPT** sobrescrevem a partir da outra pasta (só na mesma linha de SPT); **atalhos** mesclam o `Control.ini` pelo nome da ação e funcionam entre linhas. Copiar fica bloqueado com o jogo ou o servidor do SPT abertos. Trocar de perfil fica bloqueado enquanto as instalações da transferência ainda baixam.
+
 ### Segurança
 - Os arquivos do próprio SPT (como o `spt-core.dll`) nunca aparecem nem são mexidos como se fossem mod, e um mod que traga a própria cópia não sobrescreve a sua.
 - O conteúdo dos arquivos é conferido antes de extrair, então nada consegue escrever fora da pasta do SPT.
@@ -124,6 +131,7 @@ Todos ficam em `<pasta do servidor do SPT>/user/spt-mod-manager/` (no SPT 4.1, `
 - `forge-match.json`: IDs do catálogo guardados, pra checagem de atualização ser rápida, e os seus vínculos manuais
 - `categories.json`: suas categorias e as categorias do catálogo guardadas
 - `profiles.json`: seus perfis de mods
+- `pending-transfer.json`: a fila de espera de uma transferência, por perfil de mods
 
 ---
 
@@ -133,6 +141,8 @@ Todos ficam em `<pasta do servidor do SPT>/user/spt-mod-manager/` (no SPT 4.1, `
 - **Dois mods podem fixar versões diferentes da mesma biblioteca.** Só cabe uma cópia no disco, então vale a última instalada. O diálogo de dependências mostra quais outros mods usam a biblioteca antes de você atualizar.
 - **Reinstalar pede o arquivo de novo.** Guardar todo arquivo baixado dobraria o espaço dos seus mods (um mod de 3 GB ocuparia 6 GB).
 - **Mods que não estão no catálogo** podem ser instalados e gerenciados, mas não dá pra checar atualização deles.
+- **A transferência não copia pacotes entre linhas de SPT.** Um mod 3.11 numa instalação 4.0 vira download do catálogo ou linha de espera, não cópia de arquivo.
+- **A espera não é verificada na abertura.** Você aperta **Verificar agora** quando quiser outra olhada.
 - **Só Windows**, por enquanto.
 
 ---
@@ -162,6 +172,8 @@ electron/
   http.ts          requisições de rede (pilha do Chromium, com o fetch do Node de reserva)
   launch.ts        inicia o servidor e o launcher do SPT
   profiles.ts      perfis de mods (trocar, exportar, importar)
+  transfer.ts      transfere a lista de mods ativa entre instalações SPT
+  modStem.ts       radical do nome e casamento de ports na espera
   peVersion.ts     lê a versão do SPT do SPT.Server.exe
 src/
   App.tsx          a interface
