@@ -5,7 +5,25 @@ import path from "path";
 import os from "os";
 import fs from "fs";
 import { iniciarExecutavel, estaRodando } from "./launch";
-import { listProfiles, createProfile, renameProfile, deleteProfile, switchProfile, exportProfile, importProfile } from "./profiles";
+import { listProfiles, createProfile, renameProfile, deleteProfile, switchProfile, exportProfile, importProfile, storedActiveProfile } from "./profiles";
+import {
+  previewTransfer,
+  startTransfer,
+  listPending,
+  recheckPending,
+  removePending,
+  linkPendingItem,
+  deletePendingForProfile,
+  setPendingStatus,
+  suggestPortsForPending,
+  copyConfigs,
+  copySavesFrom,
+  applyKeybinds,
+  detectVersions,
+  mesmoMajorMinor,
+  type PendingItem,
+  type PreviewRow
+} from "./transfer";
 import Store from "electron-store";
 import {
   resolveSptInstance,
@@ -53,6 +71,8 @@ import {
   setManualVersion,
   fetchModFika,
   resolveVersionDownloadLink,
+  parseForgeModReference,
+  resolverReferenciaForge,
   SEVEN_ZIP_MISSING_MESSAGE
 } from "./modManager";
 import { CACHE_DEFAULT_GB, CACHE_LIMIT_OPTIONS_GB, GB } from "./downloadCache";
@@ -958,7 +978,11 @@ ipcMain.handle("rename-profile", (_event, id: unknown, nome: unknown) => {
 ipcMain.handle("delete-profile", (_event, id: unknown) => {
   const sptPath = store.get("sptPath");
   if (!sptPath || typeof id !== "string") return semInstancia();
-  return filaDownloads.exclusive(() => deleteProfile(sptPath, getServerRoot()!, id));
+  return filaDownloads.exclusive(() => {
+    const r = deleteProfile(sptPath, getServerRoot()!, id);
+    if (r.success) deletePendingForProfile(sptPath, id);
+    return r;
+  });
 });
 
 ipcMain.handle("switch-profile", async (_event, id: unknown) => {
@@ -1012,3 +1036,136 @@ ipcMain.handle("import-profile", async () => {
     return { success: false, message: "Error reading the file: " + (err as Error).message };
   }
 });
+
+async function escolherPastaFonte(): Promise<{ success: boolean; path?: string; message?: string }> {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return semInstancia();
+  const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
+  if (result.canceled || result.filePaths.length === 0) return { success: false, message: "Cancelled." };
+  const chosen = result.filePaths[0];
+  const resolved = resolveSptInstance(chosen);
+  if (!resolved) {
+    return {
+      success: false,
+      message: "Couldn't find an SPT instance in that folder or its direct subfolders. Select the folder that has SPT.Server.exe."
+    };
+  }
+  return { success: true, path: resolved.instance.clientRoot };
+}
+
+function versaoAlvo(): string | undefined {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return undefined;
+  return store.get("sptVersionOverride") ?? detectSptSemver(sptPath, getServerRoot() ?? undefined) ?? undefined;
+}
+
+function perfilAtivoId(): string {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return "default";
+  return storedActiveProfile(sptPath, getServerRoot()!).id;
+}
+
+ipcMain.handle("preview-transfer", async () => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return { success: false, message: "No SPT instance configured.", copyPackages: false, rows: [] };
+  const fonte = await escolherPastaFonte();
+  if (!fonte.success || !fonte.path) return { success: false, message: fonte.message ?? "Cancelled.", copyPackages: false, rows: [] };
+  const versoes = detectVersions(fonte.path, sptPath);
+  const alvo = versaoAlvo() ?? versoes.target;
+  const prev = await previewTransfer(fonte.path, sptPath, versoes.source, alvo);
+  return { ...prev, sourcePath: fonte.path };
+});
+
+ipcMain.handle("start-transfer", async (_event, sourcePath: unknown, profileId: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof sourcePath !== "string") return { success: false, message: "No SPT instance configured.", pending: [], toInstall: [], copied: [] };
+  const versoes = detectVersions(sourcePath, sptPath);
+  const alvo = versaoAlvo() ?? versoes.target;
+  if (mesmoMajorMinor(versoes.source, alvo) && (await jogoOuServidorAbertos())) {
+    return { success: false, message: "Close the game and the SPT server before copying mod packages.", pending: [], toInstall: [], copied: [] };
+  }
+  const id = typeof profileId === "string" && profileId ? profileId : perfilAtivoId();
+  return startTransfer(sourcePath, sptPath, versoes.source, alvo, id);
+});
+
+ipcMain.handle("list-pending", (_event, profileId: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return [];
+  const id = typeof profileId === "string" && profileId ? profileId : perfilAtivoId();
+  return listPending(sptPath, id);
+});
+
+ipcMain.handle("recheck-pending", async (_event, profileId: unknown, keys: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return { pending: [] as PendingItem[], toInstall: [] as PreviewRow[] };
+  const id = typeof profileId === "string" && profileId ? profileId : perfilAtivoId();
+  const todos = listPending(sptPath, id);
+  const itens = Array.isArray(keys) ? todos.filter((p) => keys.includes(p.key)) : todos;
+  const alvo = versaoAlvo();
+  return recheckPending(sptPath, alvo, id, itens);
+});
+
+ipcMain.handle("remove-pending", (_event, profileId: unknown, key: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof key !== "string") return { success: false };
+  const id = typeof profileId === "string" && profileId ? profileId : perfilAtivoId();
+  removePending(sptPath, id, key);
+  return { success: true };
+});
+
+ipcMain.handle("suggest-ports", async (_event, profileId: unknown, key: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof key !== "string") return { success: false, reason: "not-found", candidates: [] };
+  const id = typeof profileId === "string" && profileId ? profileId : perfilAtivoId();
+  return suggestPortsForPending(sptPath, id, key, versaoAlvo() ?? "");
+});
+
+ipcMain.handle("link-pending", async (_event, profileId: unknown, key: unknown, referencia: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof key !== "string" || typeof referencia !== "string") {
+    return { success: false, message: "Invalid link.", pending: [] as PendingItem[], toInstall: [] as PreviewRow[] };
+  }
+  const parsed = parseForgeModReference(referencia);
+  if (!parsed) return { success: false, message: "Couldn't parse that mod page.", pending: [], toInstall: [] };
+  const achado = await resolverReferenciaForge(parsed);
+  if (!achado) return { success: false, message: "That mod page wasn't found in the catalogue.", pending: [], toInstall: [] };
+  const id = typeof profileId === "string" && profileId ? profileId : perfilAtivoId();
+  const item = linkPendingItem(sptPath, id, key, achado.id);
+  if (!item) return { success: false, message: "Waiting item not found.", pending: listPending(sptPath, id), toInstall: [] };
+  const r = await recheckPending(sptPath, versaoAlvo(), id, [item]);
+  return { success: true, message: "Linked.", pending: listPending(sptPath, id), toInstall: r.toInstall };
+});
+
+ipcMain.handle("set-pending-status", (_event, profileId: unknown, key: unknown, status: unknown, lastError: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof key !== "string") return { success: false };
+  const id = typeof profileId === "string" && profileId ? profileId : perfilAtivoId();
+  if (status !== "waiting" && status !== "unmatched" && status !== "installing" && status !== "failed") return { success: false };
+  setPendingStatus(sptPath, id, key, status, typeof lastError === "string" ? lastError : undefined);
+  return { success: true };
+});
+
+ipcMain.handle("copy-configs", async (_event, sourcePath: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof sourcePath !== "string") return semInstancia();
+  if (await jogoOuServidorAbertos()) return { success: false, message: "Close the game and the SPT server first." };
+  const versoes = detectVersions(sourcePath, sptPath);
+  return filaDownloads.exclusive(() => copyConfigs(sourcePath, sptPath, versoes.source, versaoAlvo() ?? versoes.target));
+});
+
+ipcMain.handle("copy-saves", async (_event, sourcePath: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof sourcePath !== "string") return semInstancia();
+  if (await jogoOuServidorAbertos()) return { success: false, message: "Close the game and the SPT server first." };
+  const versoes = detectVersions(sourcePath, sptPath);
+  return filaDownloads.exclusive(() => copySavesFrom(sourcePath, sptPath, versoes.source, versaoAlvo() ?? versoes.target));
+});
+
+ipcMain.handle("copy-keybinds", async (_event, sourcePath: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof sourcePath !== "string") return semInstancia();
+  if (await jogoOuServidorAbertos()) return { success: false, message: "Close the game and the SPT server first." };
+  return filaDownloads.exclusive(() => applyKeybinds(sourcePath, sptPath));
+});
+
+ipcMain.handle("pick-spt-folder", async () => escolherPastaFonte());
