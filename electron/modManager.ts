@@ -424,7 +424,11 @@ const CLIENT_PATCHERS_DISABLED_DIR = ["BepInEx", "patchers.disabled"];
  * o que aconteceu removendo "spt/spt-core.dll"). Se a SPT algum dia renomear esses
  * arquivos, o certo é ampliar esta lista — errar pro lado de "não mexer".
  */
-const PROTECTED_CLIENT_PLUGIN_NAMES = new Set(["spt", "spt-core.dll"]);
+const PROTECTED_CLIENT_PLUGIN_NAMES = new Set([
+  "spt", "spt.dll", "spt-core.dll", "sptushonka", "sptushonka.dll",
+  ...["common", "core", "custom", "debugging", "reflection", "singleplayer"].map(n => `sptushonka.${n}.dll`)
+]);
+const SPT_PREPATCH = "sptushonka-prepatch.dll";
 
 /**
  * Muitos client mods se instalam como "plugins/Mod.dll" + "plugins/Mod/" (a pasta com
@@ -470,6 +474,7 @@ function findRelatedPatcherFiles(dir: string, modId: string, manifestFiles: stri
     .readdirSync(dir, { withFileTypes: true })
     .filter((entry) => {
       const lower = entry.name.toLowerCase();
+      if (lower === SPT_PREPATCH) return false;
       if (fromManifest.has(lower)) return true;
       const base = lower.replace(/\.dll$/i, "");
       if (base === modBase) return true;
@@ -496,11 +501,14 @@ function isProtectedClientEntry(name: string): boolean {
  * esta impede SOBRESCREVER durante a instalação.
  */
 function isProtectedInstancePath(relPath: string): boolean {
-  const parts = relPath.replace(/\\/g, "/").toLowerCase().split("/").filter(Boolean);
-  const pluginsAt = parts.findIndex((seg, i) => seg === "plugins" && parts[i - 1] === "bepinex");
-  if (pluginsAt === -1) return false;
-  const next = parts[pluginsAt + 1];
-  return next !== undefined && PROTECTED_CLIENT_PLUGIN_NAMES.has(next);
+  const parts = path.posix.normalize(relPath.replace(/\\/g, "/")).toLowerCase().split("/");
+  return parts.some((seg, i) => {
+    if (seg !== "bepinex") return false;
+    const dir = parts[i + 1]?.replace(/\.disabled$/, "");
+    const name = parts[i + 2];
+    return (dir === "plugins" && PROTECTED_CLIENT_PLUGIN_NAMES.has(name)) ||
+      (dir === "patchers" && name === SPT_PREPATCH) || dir === "core" || dir === "interop";
+  });
 }
 
 function p(sptPath: string, parts: string[]): string {
@@ -690,7 +698,10 @@ function looksLikeModName(value: string): boolean {
  * Sem essa distinção, os quatro do ozen virariam "dependência faltando".
  */
 function parseServerModMetadata(utf16: string[]): DllModMetadata | null {
-  const anchor = utf16.findIndex((v) => v === "ModMetadata");
+  // Record names vary; the generated property labels identify the same schema.
+  const anchor = utf16.findIndex((v, i) => v === "ModMetadata" ||
+    (/metadata$/i.test(v) && utf16.slice(i + 1, i + 4).some(s => DLL_ROTULO_RE.exec(s)?.[1] === "ModGuid")
+      && utf16.slice(i + 1, i + 12).some(s => DLL_ROTULO_RE.exec(s)?.[1] === "SptVersion")));
   if (anchor === -1) return null;
 
   // Consome o cabeçalho: a abertura do bloco e a sequência de rótulos, se houver.
@@ -819,7 +830,8 @@ function parseServerModMetadata(utf16: string[]): DllModMetadata | null {
  * (guid + nome), não uma dependência. Sem essa distinção, todo mod declararia
  * dependência de si mesmo.
  */
-function parseClientDependencies(buffer: Buffer): { dependencies: ModDependency[]; opcionais: string[] } {
+function parseClientDependencies(buffer: Buffer): { dependencies: ModDependency[]; opcionais: string[]; plugin?: DllModMetadata } {
+  let plugin: DllModMetadata | undefined;
   const dependencies: ModDependency[] = [];
   const opcionais: string[] = [];
   const vistos = new Set<string>();
@@ -838,9 +850,20 @@ function parseClientDependencies(buffer: Buffer): { dependencies: ModDependency[
   for (let i = 0; i + 3 < buffer.length; i++) {
     if (buffer[i] !== 0x01 || buffer[i + 1] !== 0x00) continue; // prólogo do blob
     const guid = lerSerString(i + 2);
-    if (!guid || !looksLikeModGuid(guid.texto)) continue;
+    if (!guid) continue;
 
     const seguinte = lerSerString(guid.fim);
+    // BepInPlugin: three SerStrings. The length byte can itself be printable.
+    if (!plugin && seguinte && looksLikeModName(seguinte.texto) &&
+        (looksLikeModGuid(guid.texto) || /^\d+[a-z][\w-]*(?:\.[\w-]+){1,6}$/i.test(guid.texto))) {
+      const version = lerSerString(seguinte.fim);
+      if (version && DLL_VERSION_RE.test(version.texto) &&
+          buffer[version.fim] === 0 && buffer[version.fim + 1] === 0) {
+        plugin = { guid: guid.texto, name: seguinte.texto, version: version.texto };
+        continue;
+      }
+    }
+    if (!looksLikeModGuid(guid.texto)) continue;
     if (seguinte) {
       // String depois do GUID: só é dependência se for versão. Se for outra
       // coisa, é o nome do BepInPlugin do próprio mod.
@@ -861,7 +884,7 @@ function parseClientDependencies(buffer: Buffer): { dependencies: ModDependency[
     else opcionais.push(guid.texto);
   }
 
-  return { dependencies, opcionais };
+  return { dependencies, opcionais, plugin };
 }
 
 function parseClientModMetadata(ascii: string[]): DllModMetadata | null {
@@ -913,17 +936,19 @@ export function readDllModMetadata(dllPath: string, lado: LadoDoMod = "auto"): D
   try {
     const buffer = fs.readFileSync(dllPath);
     if (buffer.length < 2 || buffer[0] !== 0x4d || buffer[1] !== 0x5a) return {}; // não é PE ("MZ")
-    const meta = parseModMetadataFromStrings(extractUtf16Strings(buffer), extractAsciiStrings(buffer), lado);
+    // .NET #US strings can start on either byte boundary.
+    const server = lado === "client" ? null : parseServerModMetadata(extractUtf16Strings(buffer))
+      ?? parseServerModMetadata(extractUtf16Strings(buffer.subarray(1)));
+    if (server || lado === "server") return server ?? {};
+    const { dependencies, opcionais, plugin } = parseClientDependencies(buffer);
+    const meta = plugin ?? parseClientModMetadata(extractAsciiStrings(buffer)) ?? {};
 
     // BepInDependency é atributo do BepInEx, então só faz sentido no client — e
     // precisa do buffer, não das strings extraídas (ver parseClientDependencies).
     // Só complementa: se o bloco ModMetadata do server já trouxe dependência,
     // aquela é a declaração canônica e fica.
-    if (lado !== "server" && !meta.dependencies) {
-      const { dependencies, opcionais } = parseClientDependencies(buffer);
-      if (dependencies.length > 0) meta.dependencies = dependencies;
-      if (opcionais.length > 0) meta.optionalDependencies = opcionais;
-    }
+    if (dependencies.length > 0) meta.dependencies = dependencies;
+    if (opcionais.length > 0) meta.optionalDependencies = opcionais;
     return meta;
   } catch {
     return {};
@@ -1341,7 +1366,11 @@ function loadManifest(sptPath: string): Record<string, string[]> {
   const manifestPath = getManifestPath(sptPath);
   if (!fs.existsSync(manifestPath)) return {};
   try {
-    return JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+    const manifest: Record<string, string[]> = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+    for (const id of Object.keys(manifest)) {
+      manifest[id] = manifest[id].filter(f => !isProtectedInstancePath(f));
+    }
+    return manifest;
   } catch {
     return {};
   }
@@ -1863,6 +1892,10 @@ export async function installModFromArchive(
       ensureDir(destBase);
       const rootEntries = fs.readdirSync(tmpExtractDir, { withFileTypes: true });
       const singleDir = rootEntries.length === 1 && rootEntries[0].isDirectory() ? rootEntries[0].name : null;
+      if (isProtectedClientEntry(singleDir ?? path.parse(archivePath).name)) {
+        cleanup(tmpExtractDir);
+        return { success: false, message: "This package targets SPT core files." };
+      }
       if (singleDir) {
         modId = singleDir;
         const clientDest = path.join(destBase, singleDir);
@@ -2307,10 +2340,12 @@ export function reconciliarComAnterior(
 
   const novosPorTipo = new Map<ModType, string[]>();
   for (const n of novos) {
+    if (n.type !== "server" && isProtectedClientEntry(n.id)) continue;
     novosPorTipo.set(n.type, [...(novosPorTipo.get(n.type) ?? []), n.id]);
   }
 
   for (const anterior of anteriores) {
+    if (anterior.type !== "server" && isProtectedClientEntry(anterior.id)) continue;
     const idsNovos = novosPorTipo.get(anterior.type) ?? [];
     if (idsNovos.length === 0) continue; // esta metade não veio no pacote novo
 
@@ -2431,7 +2466,7 @@ export function toggleMod(
   // aqui faria uma parte arrastar a outra pro estado errado e as duas brigarem.
   cascata = true
 ): { success: boolean; message: string } {
-  if (mod.type === "client" && isProtectedClientEntry(mod.id)) {
+  if (mod.type !== "server" && isProtectedClientEntry(mod.id)) {
     return { success: false, message: "This item is one of SPT's own files (not a mod) and can't be toggled." };
   }
 
@@ -2548,7 +2583,7 @@ export function uninstallMod(
   mod: ModInfo,
   jaRemovidos?: Set<string>
 ): { success: boolean; message: string } {
-  if (mod.type === "client" && isProtectedClientEntry(mod.id)) {
+  if (mod.type !== "server" && isProtectedClientEntry(mod.id)) {
     return { success: false, message: "This item is one of SPT's own files (not a mod) and can't be removed by the Manager." };
   }
 
@@ -2979,7 +3014,14 @@ export async function getForgeSptVersions(): Promise<ForgeSptVersion[]> {
     const res = await forgeFetch(url);
     if (!res.ok) return [];
     const json: any = await lerJson(res, activeSource.label);
-    const list = (json?.data || []).map((v: any) => ({
+    const rows = [...(json?.data || [])];
+    for (let page = 2; page <= Math.min(json?.meta?.last_page ?? 1, 20); page++) {
+      const next = await forgeFetch(`${url}&page=${page}`);
+      if (!next.ok) break;
+      const result: any = await lerJson(next, activeSource.label);
+      rows.push(...(result?.data ?? []));
+    }
+    const list = rows.map((v: any) => ({
       version: v.version as string,
       modCount: v.mod_count as number,
       major: v.version_major ?? 0,

@@ -68,6 +68,7 @@ const store = new Store<InstanceConfig>({
     sptVersionOverride: null,
     forgeStatusCache: null,
     forgeCheckedAt: null,
+    forgeCacheScope: null,
     modSourceKey: null,
     downloadCacheGB: CACHE_DEFAULT_GB,
     maxDownloads: 1,
@@ -439,15 +440,22 @@ ipcMain.handle("set-spt-version-override", (_event, value: string) => {
 
 ipcMain.handle("get-forge-spt-versions", () => getForgeSptVersions());
 
-ipcMain.handle("get-forge-cache", () => ({
-  statusCache: store.get("forgeStatusCache"),
-  checkedAt: store.get("forgeCheckedAt")
-}));
+function forgeCacheScope() {
+  const root = store.get("sptPath");
+  const server = getServerRoot() ?? undefined;
+  return JSON.stringify([root, server, getModSource().key, root && detectSptSemver(root, server), store.get("sptVersionOverride")]);
+}
+
+ipcMain.handle("get-forge-cache", () => {
+  if (store.get("forgeCacheScope") !== forgeCacheScope()) return { statusCache: null, checkedAt: null };
+  return { statusCache: store.get("forgeStatusCache"), checkedAt: store.get("forgeCheckedAt") };
+});
 
 ipcMain.handle(
   "set-forge-cache",
   (_event, statusCache: { name: string; status: string; version?: string }[]) => {
     store.set("forgeStatusCache", statusCache as any);
+    store.set("forgeCacheScope", forgeCacheScope());
     store.set("forgeCheckedAt", new Date().toISOString());
   }
 );

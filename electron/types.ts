@@ -41,6 +41,7 @@ export interface InstanceConfig {
   sptVersionOverride: string | null;
   forgeStatusCache: { name: string; status: "update" | "blocked" | "incompatible" | "info"; version?: string }[] | null;
   forgeCheckedAt: string | null;
+  forgeCacheScope: string | null;
   modSourceKey: string | null; // fonte de mods escolhida; null = padrão
   downloadCacheGB: number; // limite do cache de downloads, 0 = desligado
   maxDownloads: number; // downloads simultâneos na fila (1 a 3)
