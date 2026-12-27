@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useMemo, useRef, Fragment, createContext, useContext, type DragEvent, type ReactNode, type MouseEvent as ReactMouseEvent, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { buildModTree, type ModTreeNode } from "./modTree";
+import { buildModTree, efeitoDeOutroSpt, selosDeOutroSpt, type EfeitoDeOutroSpt, type ModTreeNode } from "./modTree";
 import type { ModSourceInfo } from "./types";
 import {
   ModInfo,
@@ -3156,23 +3156,30 @@ export default function App() {
           </div>
 
           {(() => {
-            // O servidor do SPT 4 não carrega NENHUM mod de servidor se um único
-            // deles declarar uma faixa de SPT que não aceita a versão instalada
-            // (ModValidator: erro e "no mods loaded"). Sem este aviso a pessoa só
-            // descobre no log do servidor, sem saber qual mod é o culpado.
-            const travam = mods.filter((m) => m.type === "server" && m.enabled && m.sptCompatibility === "incompatible");
-            if (travam.length === 0) return null;
-            const nomes = travam.slice(0, 3).map((m) => `${m.name} (${m.sptVersion ?? "?"})`).join(", ");
-            return (
-              <div className="spt-block-warning" role="alert">
-                <strong>{t("warning.serverModsBlockedTitle")}</strong>{" "}
-                {t("warning.serverModsBlocked", {
-                  count: travam.length,
-                  names: nomes + (travam.length > 3 ? t("restore.andMore", { count: travam.length - 3 }) : ""),
-                  version: sptVersionInput || "?"
-                })}
-              </div>
-            );
+            // Mod feito pra outro SPT. O servidor não carrega NENHUM mod de
+            // servidor se um único deles não aceitar a versão (ModValidator), e o
+            // jogo fecha ou pula o mod de client (efeitoNoClient). Sem este aviso
+            // a pessoa só descobre num log, ou nem isso.
+            const textos: [string, EfeitoDeOutroSpt][] = [
+              ["serverModsBlocked", "Server"],
+              ["clientModsExit", "Exits"],
+              ["clientModsIgnored", "Ignored"]
+            ];
+            return textos.map(([caso, efeito]) => {
+              const culpados = mods.filter((m) => m.enabled && efeitoDeOutroSpt(m) === efeito);
+              if (culpados.length === 0) return null;
+              const nomes = culpados.slice(0, 3).map((m) => (m.sptVersion ? `${m.name} (${m.sptVersion})` : m.name)).join(", ");
+              return (
+                <div key={caso} className={`spt-block-warning ${efeito === "Ignored" ? "is-mild" : ""}`} role="alert">
+                  <strong>{t(`warning.${caso}Title`)}</strong>{" "}
+                  {t(`warning.${caso}`, {
+                    count: culpados.length,
+                    names: nomes + (culpados.length > 3 ? t("restore.andMore", { count: culpados.length - 3 }) : ""),
+                    version: sptVersionInput || "?"
+                  })}
+                </div>
+              );
+            });
           })()}
 
           {perfis && perfis.profiles.length > 0 && (
@@ -5288,19 +5295,17 @@ function ModList({
                     {t("modlist.forgeInfo", { version: forgeStatus.version ?? "" })}
                   </span>
                 )}
-                {mod.sptCompatibility === "incompatible" && (
-                  // Mod de servidor: o servidor do SPT 4 confere essa faixa ao subir e,
-                  // se UM mod não aceita a versão, não carrega NENHUM (ModValidator).
-                  // Por isso o selo dele é mais forte que o de um mod de client.
+                {/* Travar todos os mods de servidor ou fechar o jogo pesa mais que um
+                    mod sozinho não carregar: o selo desses dois é mais forte. */}
+                {selosDeOutroSpt(node.parts).map(({ efeito, declared }) => (
                   <span
-                    className={`meta-chip forge-chip-incompatible ${mod.type === "server" ? "spt-blocks-server" : ""}`}
-                    title={t(mod.type === "server" ? "modlist.sptIncompatibleServerTitle" : "modlist.sptIncompatibleTitle", {
-                      declared: mod.sptVersion ?? ""
-                    })}
+                    key={efeito}
+                    className={`meta-chip forge-chip-incompatible ${efeito === "Ignored" ? "" : "spt-blocks"}`}
+                    title={t(`modlist.sptIncompatible${efeito}Title`, { declared })}
                   >
-                    {t(mod.type === "server" ? "modlist.sptIncompatibleServer" : "modlist.sptIncompatible")}
+                    {t(`modlist.sptIncompatible${efeito}`)}
                   </span>
-                )}
+                ))}
                 {!node.single && (
                   <span
                     className={`meta-chip package-chip ${node.inferred ? "package-chip-inferred" : ""}`}

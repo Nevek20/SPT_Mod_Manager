@@ -1,5 +1,15 @@
 export type ModType = "server" | "client" | "hybrid" | "unknown";
 
+/**
+ * Pra que geração do SPT um mod de client foi compilado. Até o SPT 4 o jogo roda
+ * em Mono, com BepInEx 5; do 5.0 em diante é IL2CPP, com BepInEx 6. Um plugin de
+ * uma geração não carrega na outra, e o BepInEx pula ele sem mostrar erro.
+ */
+export type ClientLoader = "mono" | "il2cpp";
+
+/** O que um mod de client feito pra outro SPT causa. Ver efeitoNoClient. */
+export type ClientSptEffect = "ignored" | "game-exits";
+
 export interface ModInfo {
   id: string; // nome da pasta/arquivo, usado como identificador único
   name: string; // nome de exibição (alias, se definido; senão o nome original)
@@ -18,6 +28,9 @@ export interface ModInfo {
   linkedModName?: string; // nome de exibição de um mod "ligado" (ex: arquivo solto do mesmo install) — remover um remove o outro
   sptVersion?: string;
   sptCompatibility?: "compatible" | "incompatible" | "unknown"; // versão do SPT declarada x instância
+  /** Só em mod de client, lido das referências do DLL. */
+  clientLoader?: ClientLoader;
+  clientSptEffect?: ClientSptEffect;
   packageId?: string; // partes instaladas do mesmo arquivo compartilham esse id
   packageSiblings?: { id: string; type: ModType }[];
   forgeName?: string; // nome publicado na Forge, gravado no registro na instalação — usado como rótulo da linha-pai na árvore

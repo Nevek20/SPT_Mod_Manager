@@ -5,14 +5,14 @@ import { QueueError, type QueueTask } from "./downloadQueue";
 import path from "path";
 import { readExeProductVersion } from "./peVersion";
 import { httpFetch } from "./http";
-import { satisfaz, quaseSatisfaz } from "./semver";
+import { lerVersao, satisfaz, quaseSatisfaz } from "./semver";
 import { DEFAULT_SOURCE_KEY, getSourceByKey, type ModSource } from "./sources";
-import { lerAssembly, type AssemblyLido } from "./dotnet";
+import { lerAssembly, type AssemblyLido, type Referencia } from "./dotnet";
 import AdmZip from "adm-zip";
 import Seven from "node-7z";
 import { path7za } from "7zip-bin";
 import { createExtractorFromFile } from "node-unrar-js";
-import { ModInfo, ModType, RegistryEntry, ModListComparison } from "./types";
+import { ClientLoader, ClientSptEffect, ModInfo, ModType, RegistryEntry, ModListComparison } from "./types";
 
 /**
  * Lê a versão do SPT a partir de SPT_Data/Server/configs/core.json — é o mesmo arquivo
@@ -567,6 +567,8 @@ export interface DllModMetadata {
    * porque servem pra outra coisa: explicar integração entre mods.
    */
   optionalDependencies?: string[];
+  /** Client: pra que geração do SPT este plugin foi compilado. Ver ClientLoader. */
+  clientLoader?: ClientLoader;
 }
 
 /**
@@ -969,7 +971,34 @@ function metadataDoAssembly(a: AssemblyLido, lado: LadoDoMod): DllModMetadata | 
     name,
     version,
     dependencies: obrigatorias.length > 0 ? obrigatorias : undefined,
-    optionalDependencies: opcionais.length > 0 ? opcionais : undefined
+    optionalDependencies: opcionais.length > 0 ? opcionais : undefined,
+    ...alvoDoPlugin(a.referencias)
+  };
+}
+
+/** O que só existe em cada geração do client: o assembly do BepInEx e os do próprio SPT. */
+const GERACOES: { loader: ClientLoader; bepinex: string; spt: RegExp }[] = [
+  { loader: "il2cpp", bepinex: "BepInEx.Core", spt: /^sptushonka\./i },
+  { loader: "mono", bepinex: "BepInEx", spt: /^spt-(common|core|custom|debugging|reflection|singleplayer)$/i }
+];
+
+/**
+ * Pra que SPT um DLL de client foi compilado. Não existe campo pra isso no
+ * BepInPlugin, mas a referência aos DLLs do SPT guarda a versão deles, que desde
+ * o 4.1 é a do SPT. Antes disso era quase sempre 1.0.0.0, que só diz "anterior
+ * ao 4.1". São as referências que o próprio SPT confere ao abrir o jogo.
+ */
+export function alvoDoPlugin(referencias: Referencia[]): Pick<DllModMetadata, "sptVersion" | "clientLoader"> {
+  const geracao = GERACOES.find((g) => referencias.some((r) => r.nome === g.bepinex || g.spt.test(r.nome)));
+  if (!geracao) return {};
+  const versoes = referencias
+    .filter((r) => geracao.spt.test(r.nome))
+    .map((r) => lerVersao(r.versao)!)
+    .sort((a, b) => b[0] - a[0] || b[1] - a[1]); // o SPT usa a maior
+  const [maior, menor] = versoes[0] ?? [];
+  return {
+    clientLoader: geracao.loader,
+    sptVersion: maior === undefined ? undefined : maior < 2 ? "<4.1" : `${maior}.${menor}`
   };
 }
 
@@ -1014,6 +1043,7 @@ interface MetadataDoMod {
   /** GUIDs exigidos, lidos do DLL. Sobe até o ModInfo pra que a interface saiba
    *  QUEM depende de uma lib sem ter que reler os DLLs a cada pergunta. */
   requiresGuids?: string[];
+  clientLoader?: ClientLoader;
 }
 
 function resumoDoDll(meta: DllModMetadata): MetadataDoMod {
@@ -1025,7 +1055,8 @@ function resumoDoDll(meta: DllModMetadata): MetadataDoMod {
     sptVersion: meta.sptVersion,
     // Só as obrigatórias: dependência opcional não justifica dizer que o
     // mod "usa" a lib, e viraria ruído na explicação.
-    requiresGuids: meta.dependencies?.map((d) => d.guid)
+    requiresGuids: meta.dependencies?.map((d) => d.guid),
+    clientLoader: meta.clientLoader
   };
 }
 
@@ -1080,12 +1111,19 @@ function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): MetadataDoM
     const ordenados = findFilesRecursive(modPath, ".dll")
       .map((dll) => ({ dll, ordem: prioridade(dll) }))
       .sort((a, b) => a.ordem - b.ordem);
-    for (const { dll } of ordenados) {
+    let principal: DllModMetadata | undefined;
+    for (const { dll, ordem } of ordenados) {
+      if (principal && (!principal.clientLoader || ordem === 2)) break;
       const meta = readDllModMetadata(dll, lado);
-      if (meta.version || meta.guid) {
-        return resumoDoDll(meta);
+      if (!meta.version && !meta.guid) continue;
+      if (!principal) principal = meta;
+      // Pacote com um plugin pra cada geração do SPT: cada jogo carrega o seu,
+      // então a geração do principal não diz nada sobre o mod.
+      else if (meta.clientLoader !== principal.clientLoader) {
+        return resumoDoDll({ ...principal, clientLoader: undefined, sptVersion: undefined });
       }
     }
+    if (principal) return resumoDoDll(principal);
     const [primeiro] = ordenados;
     return primeiro && (primeiro.ordem === 0 || ordenados.length === 1) ? metadataDeBiblioteca(primeiro.dll, lado) : {};
   } catch {
@@ -1573,6 +1611,43 @@ export function checkSptCompatibility(
   return r === null ? "unknown" : r ? "compatible" : "incompatible";
 }
 
+/**
+ * O que acontece com um mod de client feito pra outro SPT. São duas coisas
+ * diferentes, e nenhuma aparece no app nem no servidor:
+ *
+ *   "ignored": é de outra geração (Mono no 4, IL2CPP no 5). O BepInEx só carrega
+ *     plugin que referencia o assembly dele, então pula este sem mostrar nada.
+ *   "game-exits": é da mesma geração, mas de outra versão (4.0 no 4.1, 5.0 no
+ *     5.1). Desde o 4.1.3 o SPT confere isso ao abrir o jogo e, com um mod assim
+ *     na pasta, mostra "Outdated Mods" e fecha (PluginValidator no 4.x,
+ *     StartupChecks no 5.x).
+ *
+ * Antes do 4.1.3 ninguém confere, e mod de versão vizinha costuma funcionar:
+ * o app também não diz nada.
+ */
+export function efeitoNoClient(
+  mod: Pick<ModInfo, "sptVersion" | "clientLoader">,
+  instanceVersion: string | undefined
+): ClientSptEffect | undefined {
+  const v = lerVersao(instanceVersion);
+  if (!v) return undefined;
+  if (mod.clientLoader && mod.clientLoader !== (v[0] >= 5 ? "il2cpp" : "mono")) return "ignored";
+  if (!satisfaz(">=4.1.3", instanceVersion)) return undefined;
+  return satisfaz(mod.sptVersion, instanceVersion) === false ? "game-exits" : undefined;
+}
+
+/** Selo de compatibilidade com o SPT, pela regra do lado em que o mod roda. */
+export function compatibilidadeComSpt(
+  mod: ModInfo,
+  instanceVersion: string | undefined
+): Pick<ModInfo, "sptCompatibility" | "clientSptEffect"> {
+  const sptCompatibility = checkSptCompatibility(mod.sptVersion, instanceVersion);
+  if (mod.type !== "client") return { sptCompatibility };
+  const clientSptEffect = efeitoNoClient(mod, instanceVersion);
+  if (clientSptEffect) return { sptCompatibility: "incompatible", clientSptEffect };
+  return { sptCompatibility: sptCompatibility === "incompatible" ? "unknown" : sptCompatibility };
+}
+
 export function detectConflicts(clientRoot: string, serverRoot: string): ConflictReport {
   const clientFileConflicts: { fileName: string; mods: string[] }[] = [];
   const dllOwners = new Map<string, Set<string>>();
@@ -1812,6 +1887,7 @@ export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
           ? registryEntry.forgeId
           : idDoCasamento(casamentos, cleanName),
       sptVersion: metadata.sptVersion,
+      clientLoader: metadata.clientLoader,
       requiresGuids: metadata.requiresGuids,
       packageId: registryEntry?.packageId,
       installedAt: registryEntry?.installedAt,

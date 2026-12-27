@@ -36,6 +36,8 @@ export interface ModInfo {
   manifestOnly?: boolean;
   sptVersion?: string; // restrição de versão do SPT declarada pelo mod (lida da DLL)
   sptCompatibility?: "compatible" | "incompatible" | "unknown"; // declarada x versão da instância
+  /** Mod de client feito pra outro SPT: o jogo pula ele, ou nem abre. */
+  clientSptEffect?: "ignored" | "game-exits";
   packageId?: string; // partes instaladas do mesmo arquivo compartilham esse id
   packageSiblings?: { id: string; type: ModType }[]; // outras partes, quando o pacote é inferido
   guid?: string; // GUID declarado pelo mod (SPT 4.0) — casamento exato com a Forge
@@ -67,6 +69,8 @@ export interface HealthProblem {
     | "duplicate-folders"
     | "duplicate-guid"
     | "spt-core-mismatch"
+    | "client-game-exits"
+    | "client-ignored"
     | "leftover-temp"
     | "empty-patcher";
   severity: "error" | "warning" | "info";

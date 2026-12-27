@@ -29,6 +29,9 @@ check("BepInEx 5: versão da dependência é a mínima", c40.dependencies, [
   { guid: "com.teste.dura", constraint: "*" }
 ]);
 check("dependência opcional fica separada", c40.optionalDependencies, ["com.teste.opcional"]);
+check("SPT 4.0: os DLLs dele ainda eram 1.0.0", [c40.clientLoader, c40.sptVersion], ["mono", "<4.1"]);
+const c41 = ler("Client41", "client");
+check("com duas referências, vale a mais alta (igual ao SPT)", [c41.clientLoader, c41.sptVersion], ["mono", "4.1"]);
 const c50 = ler("Client50", "client");
 check("GUID que começa com número e sem ponto", c50.guid, "7teste");
 check("nome com mais de 127 letras sai inteiro", [c50.name!.length > 127, c50.name!.endsWith(" fim")], [true, true]);
@@ -36,8 +39,9 @@ check("BepInEx 6: a dependência já é uma faixa", c50.dependencies, [
   { guid: "com.teste.faixa", constraint: "~2.0.0" },
   { guid: "com.teste.exata", constraint: "1.5.0" }
 ]);
+check("SPT 5.0", [c50.clientLoader, c50.sptVersion], ["il2cpp", "5.0"]);
 const sem = ler("ClientSemSpt", "client");
-check("plugin que só usa o BepInEx", sem.guid, "com.teste.semspt");
+check("sem referência ao SPT: sabe a geração, não a versão", [sem.guid, sem.clientLoader, sem.sptVersion], ["com.teste.semspt", "mono", undefined]);
 check("biblioteca auxiliar não vira mod", ler("Ajudante40", "client"), {});
 
 console.log("\nserver");

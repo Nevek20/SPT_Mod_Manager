@@ -10,6 +10,7 @@
  *   - o mesmo mod nas pastas ativa e desativada;
  *   - duas pastas do mesmo mod (mesmo GUID), uma delas sobra de versão antiga;
  *   - client do SPT de outra versão que o servidor (só avisa: o app não distribui SPT);
+ *   - mod de client feito pra outro SPT, que impede o jogo de abrir ou não carrega;
  *   - restos de download/extração do próprio app.
  *
  * Nada é apagado: o que sai vai pra uma QUARENTENA dentro da pasta de dados do
@@ -22,9 +23,12 @@
  */
 import fs from "fs";
 import path from "path";
+import { lerAssembly } from "./dotnet";
 import {
   SPT_CORE_DLLS,
+  alvoDoPlugin,
   detectSptSemver,
+  efeitoNoClient,
   getMetaDir,
   guidDaEntrada,
   isProtectedClientEntry,
@@ -42,6 +46,8 @@ export type ProblemKind =
   | "duplicate-folders"
   | "duplicate-guid"
   | "spt-core-mismatch"
+  | "client-game-exits"
+  | "client-ignored"
   | "leftover-temp"
   | "empty-patcher";
 
@@ -90,8 +96,8 @@ function rel(clientRoot: string, p: string): string {
   return (r && !r.startsWith("..") ? r : p).split(path.sep).join("/");
 }
 
-/** DLLs até dois níveis abaixo (mod em pasta própria), sem entrar em node_modules etc. */
-function dllsDe(alvo: string, limite = 12): string[] {
+/** DLLs de um mod. Por padrão até dois níveis abaixo, sem entrar em node_modules etc. */
+function dllsDe(alvo: string, limite = 12, niveis = 1): string[] {
   if (alvo.toLowerCase().endsWith(".dll")) return existe(alvo) ? [alvo] : [];
   const out: string[] = [];
   const anda = (dir: string, profundidade: number) => {
@@ -102,7 +108,7 @@ function dllsDe(alvo: string, limite = 12): string[] {
       else if (e.isDirectory() && profundidade > 0) anda(p, profundidade - 1);
     }
   };
-  anda(alvo, 1);
+  anda(alvo, niveis);
   return out;
 }
 
@@ -408,7 +414,57 @@ export function checkInstallation(clientRoot: string, serverRoot: string, opcoes
     });
   }
 
+  // --- mod de client feito pra outro SPT ---
+  // A mesma conferência que o SPT faz ao abrir o jogo (ver efeitoNoClient), DLL
+  // por DLL. A lista de mods só olha o principal de cada pasta, e basta um
+  // auxiliar velho esquecido ali pro jogo não abrir.
+  const fecham: string[] = [];
+  const modsQueFecham = new Set<string>();
+  const ignorados: string[] = [];
+  for (const e of listar(p.plugins)) {
+    if (isProtectedClientEntry(e.name)) continue;
+    const dlls = dllsDe(path.join(p.plugins, e.name), Infinity, Infinity).map((dll) => {
+      const alvo = alvoDoDll(dll);
+      return { dll, alvo, efeito: efeitoNoClient(alvo, doServidor) };
+    });
+    for (const { dll, alvo, efeito } of dlls) {
+      if (efeito !== "game-exits") continue;
+      modsQueFecham.add(e.name);
+      fecham.push(`${rel(clientRoot, dll)} (SPT ${alvo.sptVersion})`);
+    }
+    // Pulado só se nada do mod serve neste SPT: um pacote pode trazer os dois plugins.
+    const algumServe = dlls.some((d) => d.alvo.clientLoader && !d.efeito);
+    if (!algumServe && dlls.some((d) => d.efeito === "ignored")) ignorados.push(rel(clientRoot, path.join(p.plugins, e.name)));
+  }
+  if (fecham.length > 0) {
+    problemas.push({
+      id: "client-game-exits",
+      kind: "client-game-exits",
+      severity: "error",
+      params: { count: String(modsQueFecham.size), version: doServidor! },
+      paths: fecham
+    });
+  }
+  if (ignorados.length > 0) {
+    problemas.push({
+      id: "client-ignored",
+      kind: "client-ignored",
+      severity: "warning",
+      params: { count: String(ignorados.length), version: doServidor! },
+      paths: ignorados
+    });
+  }
+
   return problemas;
+}
+
+/** Pra que SPT o DLL foi compilado. Vazio quando não é .NET (biblioteca nativa) ou não dá pra ler. */
+function alvoDoDll(dll: string): ReturnType<typeof alvoDoPlugin> {
+  try {
+    return alvoDoPlugin(lerAssembly(fs.readFileSync(dll))?.referencias ?? []);
+  } catch {
+    return {};
+  }
 }
 
 function compararVersoes(a: string | undefined, b: string | undefined): number {

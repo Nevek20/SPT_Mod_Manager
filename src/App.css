@@ -3108,7 +3108,18 @@ details.upd-section > summary:hover {
   color: var(--danger-strong);
 }
 
-.meta-chip.spt-blocks-server {
+/* O mod não carrega, mas o jogo e o servidor abrem. */
+.spt-block-warning.is-mild {
+  border-color: var(--border);
+  border-left-color: var(--accent);
+  background: transparent;
+}
+
+.spt-block-warning.is-mild strong {
+  color: var(--text);
+}
+
+.meta-chip.spt-blocks {
   font-weight: 600;
   background: var(--danger-wash);
 }

@@ -25,7 +25,7 @@ import {
   setModSource,
   getModSource,
   pingModSourceDetailed,
-  checkSptCompatibility,
+  compatibilidadeComSpt,
   checkForgeUpdates,
   getForgeSptVersions,
   searchForgeMods,
@@ -383,7 +383,7 @@ ipcMain.handle("scan-mods", () => {
   const instanceVersion = store.get("sptVersionOverride") ?? detectSptSemver(sptPath, getServerRoot() ?? undefined);
   return scanMods(sptPath, getServerRoot()!).map((mod) => ({
     ...mod,
-    sptCompatibility: checkSptCompatibility(mod.sptVersion, instanceVersion ?? undefined)
+    ...compatibilidadeComSpt(mod, instanceVersion)
   }));
 });
 
