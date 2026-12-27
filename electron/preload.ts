@@ -43,7 +43,7 @@ contextBridge.exposeInMainWorld("modManagerAPI", {
   getForgeCache: () => ipcRenderer.invoke("get-forge-cache"),
   setForgeCache: (statusCache: { name: string; status: string; version?: string }[]) =>
     ipcRenderer.invoke("set-forge-cache", statusCache),
-  checkForgeUpdates: (mods: { name: string; originalName: string; version?: string; guid?: string }[], sptVersion: string) =>
+  checkForgeUpdates: (mods: { name: string; originalName: string; version?: string; guid?: string; dllGuid?: string; type?: string }[], sptVersion: string) =>
     ipcRenderer.invoke("check-forge-updates", mods, sptVersion),
   searchForgeMods: (params: { query?: string; categorySlug?: string; sptVersionConstraint?: string; markVersion?: string; perPage?: number; sort?: string; page?: number; fikaOnly?: boolean }) =>
     ipcRenderer.invoke("search-forge-mods", params),
@@ -96,6 +96,19 @@ contextBridge.exposeInMainWorld("modManagerAPI", {
   setHardwareAcceleration: (ligada: boolean) => ipcRenderer.invoke("set-hardware-acceleration", ligada),
   ackGpuNotice: () => ipcRenderer.invoke("ack-gpu-notice"),
   relaunchApp: () => ipcRenderer.invoke("relaunch-app"),
+  checkInstallation: (rapida: boolean) => ipcRenderer.invoke("check-installation", rapida),
+  repairProblems: (ids: string[]) => ipcRenderer.invoke("repair-problems", ids),
+  testConnection: () => ipcRenderer.invoke("test-connection"),
+  fetchAddons: (pais: Record<number, string | undefined>) => ipcRenderer.invoke("fetch-addons", pais),
+  listInstalledAddons: () => ipcRenderer.invoke("list-installed-addons"),
+  browseAddons: (params: { query?: string; page?: number; modIds?: number[]; perPage?: number }, pais: Record<number, string | undefined>) =>
+    ipcRenderer.invoke("browse-addons", params, pais),
+  installAddon: (info: { addonId: number; name: string; version: string; link: string; modId?: number }) =>
+    ipcRenderer.invoke("install-addon", info),
+  uninstallAddon: (addonId: number) => ipcRenderer.invoke("uninstall-addon", addonId),
+  listQuarantine: () => ipcRenderer.invoke("list-quarantine"),
+  restoreQuarantine: (id: string) => ipcRenderer.invoke("restore-quarantine", id),
+  emptyQuarantine: (id?: string) => ipcRenderer.invoke("empty-quarantine", id),
   getLaunchTargets: () => ipcRenderer.invoke("get-launch-targets"),
   launchSpt: (alvo: "server" | "launcher") => ipcRenderer.invoke("launch-spt", alvo),
   setManualForgeMatch: (folderName: string, referencia: string, versao?: string) =>

@@ -1,5 +1,15 @@
 export type ModType = "server" | "client" | "hybrid" | "unknown";
 
+/**
+ * Pra que geração do SPT um mod de client foi compilado. Até o SPT 4 o jogo roda
+ * em Mono, com BepInEx 5; do 5.0 em diante é IL2CPP, com BepInEx 6. Um plugin de
+ * uma geração não carrega na outra, e o BepInEx pula ele sem mostrar erro.
+ */
+export type ClientLoader = "mono" | "il2cpp";
+
+/** O que um mod de client feito pra outro SPT causa. Ver efeitoNoClient. */
+export type ClientSptEffect = "ignored" | "game-exits";
+
 export interface ModInfo {
   id: string; // nome da pasta/arquivo, usado como identificador único
   name: string; // nome de exibição (alias, se definido; senão o nome original)
@@ -13,9 +23,14 @@ export interface ModInfo {
   installedAt?: string; // data ISO de quando foi instalado pelo app (registro local)
   manifestOnly?: boolean;
   guid?: string; // GUID declarado pelo mod (SPT 4.0) — casamento exato com a Forge // true = mod "órfão" rastreado por manifesto (sem pasta nomeada própria); não suporta habilitar/desabilitar
+  /** GUID que o próprio DLL declara (o "guid" pode ter vindo do registro). Sem ele, um client é só biblioteca. */
+  dllGuid?: string;
   linkedModName?: string; // nome de exibição de um mod "ligado" (ex: arquivo solto do mesmo install) — remover um remove o outro
   sptVersion?: string;
   sptCompatibility?: "compatible" | "incompatible" | "unknown"; // versão do SPT declarada x instância
+  /** Só em mod de client, lido das referências do DLL. */
+  clientLoader?: ClientLoader;
+  clientSptEffect?: ClientSptEffect;
   packageId?: string; // partes instaladas do mesmo arquivo compartilham esse id
   packageSiblings?: { id: string; type: ModType }[];
   forgeName?: string; // nome publicado na Forge, gravado no registro na instalação — usado como rótulo da linha-pai na árvore
@@ -27,6 +42,8 @@ export interface ModInfo {
    */
   /** Id deste mod na fonte ativa, quando o app o conhece. Abre a página dele. */
   forgeModId?: number;
+  /** O mesmo mod (pasta + tipo) existe na pasta ativa E na desativada. Ver scanMods. */
+  duplicateOnDisk?: boolean;
   /** O vínculo com a página do catálogo foi escolhido à mão ("Vincular à página do mod"). */
   forgeLinkManual?: boolean;
   /** A versão mostrada foi informada à mão, não lida do mod. */
@@ -39,8 +56,10 @@ export interface InstanceConfig {
   sptPath: string | null;
   serverRoot: string | null; // normalmente igual a sptPath; diferente só em instalações "divididas" (client numa pasta, server numa subpasta)
   sptVersionOverride: string | null;
+  sptVersionOverrideFor: string | null; // versão instalada quando a escolha foi feita (ver escolhaAindaVale)
   forgeStatusCache: { name: string; status: "update" | "blocked" | "incompatible" | "info"; version?: string }[] | null;
   forgeCheckedAt: string | null;
+  forgeCacheKey: string | null; // de que instância e versão do SPT são os dois campos acima
   modSourceKey: string | null; // fonte de mods escolhida; null = padrão
   downloadCacheGB: number; // limite do cache de downloads, 0 = desligado
   maxDownloads: number; // downloads simultâneos na fila (1 a 3)

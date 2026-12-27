@@ -26,7 +26,9 @@ Instale, atualize, ative, desative e remova mods sem ficar mexendo em pasta. Nav
 
 O app também verifica se saiu versão nova dele mesmo, então você não precisa voltar aqui pra conferir.
 
-**Requisitos:** Windows 10 ou 11 (x64) e um SPT já instalado. Linux e macOS ainda não têm suporte oficial.
+**Linux:** baixe o `SPT-Mod-Manager-x.x.x-linux-x86_64.AppImage` (dê permissão de execução e rode) ou o `.tar.gz` da mesma release. O app funciona com o build nativo de Linux do SPT (`SPT.Server.Linux` / `SPT.Launcher.Linux`; o servidor abre num terminal) e com o SPT rodando todo pelo Proton/Wine (aponte pra pasta dentro do prefixo; os `.exe` são iniciados com `wine`).
+
+**Requisitos:** Windows 10 ou 11 (x64) ou Linux (x64), e um SPT já instalado, até o SPT 5.0. macOS não tem suporte.
 
 ---
 
@@ -49,12 +51,20 @@ O app também verifica se saiu versão nova dele mesmo, então você não precis
 
 ### Atualizações
 - **Verificar atualizações** compara cada mod instalado com a fonte e coloca um chip de status em cada linha: atualização disponível, bloqueada ou incompatível com a sua versão do SPT.
+- Mod feito pra outra versão do SPT é marcado com o que ele causa de verdade, e aparece num aviso no topo: um mod de servidor assim impede o servidor do SPT de carregar qualquer mod de servidor, e um de client impede o jogo de abrir ("Outdated Mods", desde o SPT 4.1.3) ou é pulado sem aviso (mod de client do SPT 4 no SPT 5, e o contrário).
 - **Atualizar todos** instala tudo na ordem das dependências. Quando o mod A precisa da versão nova do mod B, o B vai primeiro.
 - Atualizar mantém o que você tinha: mod desativado continua desativado, e se a versão nova mudou o nome da pasta, a antiga é removida em vez de ficar lá carregando duas vezes.
 - **Vincular à página do mod** (no menu ⋮ do mod) diz ao app qual mod do catálogo é aquela pasta, pra mods que ele não acha pelo nome. Dá pra informar também a versão instalada, pra mod que não declara versão, e a checagem passa a comparar.
 
+### Addons
+- A janela de busca tem uma aba **Addons** ao lado de Mods, no mesmo formato da aba Mods: busca em todos os addons do sp-mod.com (presets, mapas extras, traduções) ou só nos dos seus mods, esconde os que você já tem ou os que não servem, e cada card tem o seletor de versão. Mod que tem addon ganha um selo **+N addon(s)** na linha, que abre essa aba filtrada nele. Addon cujo mod não está instalado oferece abrir a página do mod.
+- Cada versão de addon diz com quais versões do mod ela funciona; o app escolhe a que serve pra sua e avisa quando nenhuma serve.
+- O addon entra dentro da pasta do mod (na pasta desativada, se o mod estiver desativado) sem mexer no registro do mod. Remover o addon devolve qualquer arquivo do mod que ele tinha substituído.
+- Addon que é só um arquivo solto, sem estrutura de pastas, abre a página dele, porque as instruções de lá dizem onde o arquivo vai.
+
 ### Organizar
 - Ative e desative sem apagar nada.
+- Os botões do topo, a busca e os filtros ficam fixos no alto enquanto você rola uma lista longa.
 - A lista em árvore junta as partes de um mod numa linha só, com filtros por tipo, status, origem e compatibilidade com Fika, e ordenação por nome, tipo, status, origem ou data de instalação.
 - **⟳** (ou F5) relê a pasta do SPT, e mod adicionado ou removido na mão aparece sem reiniciar o app.
 - Inicie o servidor e o launcher do SPT direto do cabeçalho.
@@ -76,10 +86,16 @@ O app também verifica se saiu versão nova dele mesmo, então você não precis
 - **Copiar** é separado da lista: **configs** e **saves do SPT** sobrescrevem a partir da outra pasta (só na mesma linha de SPT); **atalhos** mesclam o `Control.ini` pelo nome da ação e funcionam entre linhas. Copiar fica bloqueado com o jogo ou o servidor do SPT abertos. Trocar de perfil fica bloqueado enquanto as instalações da transferência ainda baixam.
 
 ### Segurança
-- Os arquivos do próprio SPT (como o `spt-core.dll`) nunca aparecem nem são mexidos como se fossem mod, e um mod que traga a própria cópia não sobrescreve a sua.
+- Os arquivos do próprio SPT (como o `spt-core.dll`, ou a pasta `sptushonka` no SPT 5) nunca aparecem nem são mexidos como se fossem mod, e um mod que traga a própria cópia não sobrescreve a sua.
 - O conteúdo dos arquivos é conferido antes de extrair, então nada consegue escrever fora da pasta do SPT.
 - Toda instalação é verificada arquivo por arquivo antes de dizer que deu certo.
 - Verificação de conflito: aponta DLL duplicada entre mods de client e mods de server declarando o mesmo nome.
+- Desativar ou remover um mod de que outros precisam (uma biblioteca como o WTT-ContentBackport) pergunta antes e diz quem precisa dele.
+
+### Verificar instalação
+- Uma checagem rápida roda toda vez que o app abre e só acende um selo pequeno na barra de resumo quando tem algo errado de verdade.
+- **Verificar instalação** faz a checagem completa: mods de servidor numa pasta que o SPT não lê, mod com uma pasta a mais no caminho, mod de client na pasta do servidor (e o contrário), o mesmo mod ativo e desativado ao mesmo tempo, o mesmo ID de mod instalado duas vezes com versões diferentes, client e servidor do SPT em versões diferentes, mods de client feitos pra outra versão do SPT (a mesma conferência que o jogo faz ao abrir), pastas de prepatcher que um mod removido deixou vazias (elas impedem o servidor do SPT de abrir), e restos de instalação interrompida.
+- O que o app consegue resolver tem um botão **Corrigir** (ou **Corrigir todos**). Nada muda até você clicar, e nada é apagado: o que sai do lugar vai pra uma pasta de quarentena (`user/spt-mod-manager/quarantine/`) e pode ser restaurado no mesmo painel.
 
 ### Idiomas
 English, Português, 中文, Русский, Français, 日本語 e Deutsch, escolhido pelo idioma do sistema na primeira vez que abre.
@@ -98,6 +114,8 @@ Quando algo dá errado, o erro vem com um botão **Detalhes**. Ele abre uma caix
 - **Copiar erro**: o erro junto com a versão do app, do SPT e do Windows, que é exatamente o que precisa pra investigar. O seu nome de usuário do Windows é tirado de qualquer caminho.
 - **Abrir issue no GitHub**: abre uma issue nova com tudo isso já preenchido.
 
+Se os downloads falham com erro de rede, **Configurações → Testar conexão** testa cada lugar de onde o app baixa (o sp-mod.com e o GitHub) e mostra o erro de verdade de cada um (DNS, conexão cortada, certificado, tempo esgotado), com o que costuma causar. **Copiar resultado** deixa pronto pra colar num relato.
+
 Você também pode mandar nos comentários da [página no sp-mod.com](https://sp-mod.com/mod/2851/spt-mod-manager).
 
 ---
@@ -113,18 +131,18 @@ Você também pode mandar nos comentários da [página no sp-mod.com](https://sp
 | Mods de client desativados | `<SPT>/BepInEx/plugins.disabled/` |
 
 ### Fontes de mods
-O catálogo vem do [sp-mod.com](https://sp-mod.com) por padrão, com a [Forge Alt](https://forge-alt.katrinfoxvr.com) como segunda opção. As duas usam a mesma API e os mesmos IDs de mod, então trocar de uma pra outra não perde nada. O app só lê delas e não precisa de conta nem de chave de API.
+O catálogo vem do [sp-mod.com](https://sp-mod.com). O app só lê dele e não precisa de conta nem de chave de API. A Forge Alt era uma segunda opção até a 0.8.x; ela saiu do ar e foi removida, e os mods instalados por ela continuam ligados ao sp-mod.com (as duas usavam os mesmos IDs de mod).
 
 ### Como o app reconhece mods instalados
-Mods do SPT 4.x declaram um ID (`com.autor.mod`), uma versão e as dependências dentro do DLL, e o app lê de lá. É esse ID que liga o mod no disco ao catálogo, e a maioria dos mods se resolve numa única requisição em lote. Quem não tem ID cai na busca por nome, e todo resultado é conferido de novo, porque casar errado é pior que não casar. Depois de achado, o ID do catálogo fica guardado, e as próximas checagens levam segundos.
+Mods do SPT 4.x e 5.x declaram um ID (`com.autor.mod`), uma versão e as dependências dentro do DLL, e o app lê de lá. É esse ID que liga o mod no disco ao catálogo, e a maioria dos mods se resolve numa única requisição em lote. Quem não tem ID cai na busca por nome, e todo resultado é conferido de novo, porque casar errado é pior que não casar. Depois de achado, o ID do catálogo fica guardado, e as próximas checagens levam segundos.
 
 Pra mods instalados pelo app, vale a versão que a fonte informou na instalação, não a do DLL: tem autor que esquece de subir o número dentro do DLL, e isso faria o aviso de atualização aparecer pra sempre.
 
 ### Ordem de carregamento
-Mods do SPT 4.x cuidam da própria ordem de carregamento, então o app não renomeia pasta nem força ordem nenhuma. Pastas antigas com prefixo numérico (`01_nomedomod`) continuam sendo lidas e ordenadas certo.
+Mods do SPT 4.x e 5.x cuidam da própria ordem de carregamento, então o app não renomeia pasta nem força ordem nenhuma. Pastas antigas com prefixo numérico (`01_nomedomod`) continuam sendo lidas e ordenadas certo.
 
 ### Arquivos que o app guarda na pasta do SPT
-Todos ficam em `<pasta do servidor do SPT>/user/spt-mod-manager/` (no SPT 4.1, `SPT_Runtime/user/spt-mod-manager/`), e a raiz da pasta do SPT fica limpa. Até a 0.7.0 eles ficavam na raiz como `.spt-mod-manager-*.json`; a 0.7.1 move tudo sozinha na primeira vez que abre a instância.
+Todos ficam em `<pasta do servidor do SPT>/user/spt-mod-manager/` (do SPT 4.1 em diante, `SPT_Runtime/user/spt-mod-manager/`), e a raiz da pasta do SPT fica limpa. Até a 0.7.0 eles ficavam na raiz como `.spt-mod-manager-*.json`; a 0.7.1 move tudo sozinha na primeira vez que abre a instância.
 - `registry.json`: quais mods o app instalou e o que a fonte disse sobre eles
 - `aliases.json`: os nomes de exibição que você escolheu
 - `manifest.json`: arquivos soltos que um mod trouxe fora da própria pasta, pra saírem junto com ele
@@ -132,6 +150,8 @@ Todos ficam em `<pasta do servidor do SPT>/user/spt-mod-manager/` (no SPT 4.1, `
 - `categories.json`: suas categorias e as categorias do catálogo guardadas
 - `profiles.json`: seus perfis de mods
 - `pending-transfer.json`: a fila de espera de uma transferência, por perfil de mods
+- `addons.json` e `addon-backups/`: addons instalados, os arquivos deles e os arquivos do mod que eles substituíram
+- `quarantine/`: o que a **Verificar instalação** tirou do lugar, até você restaurar ou apagar
 
 ---
 
@@ -143,7 +163,8 @@ Todos ficam em `<pasta do servidor do SPT>/user/spt-mod-manager/` (no SPT 4.1, `
 - **Mods que não estão no catálogo** podem ser instalados e gerenciados, mas não dá pra checar atualização deles.
 - **A transferência não copia pacotes entre linhas de SPT.** Um mod 3.11 numa instalação 4.0 vira download do catálogo ou linha de espera, não cópia de arquivo.
 - **A espera não é verificada na abertura.** Você aperta **Verificar agora** quando quiser outra olhada.
-- **Só Windows**, por enquanto.
+- **Sem versão pra macOS.** Só Windows e Linux.
+- **O Linux é mais novo e menos testado** que o Windows. Se algo der errado lá, o relato de erro já inclui o sistema; manda pra gente.
 
 ---
 
@@ -157,7 +178,8 @@ cd SPT_Mod_Manager
 npm install
 npm run electron:dev     # compila e abre o app
 npm test                 # roda os testes
-npm run electron:build   # gera o instalador do Windows em release/
+npm run electron:build   # gera o build do sistema atual em release/ (instalador no Windows)
+npm run electron:build:linux   # AppImage + tar.gz (precisa de Linux ou macOS; nas releases quem gera é o .github/workflows/linux-build.yml)
 ```
 
 `npm run dev` abre só a interface no navegador, bom pra mexer em CSS, mas nada que dependa do backend funciona ali.
@@ -168,16 +190,21 @@ electron/
   main.ts          janela, handlers de IPC, configurações
   preload.ts       expõe window.modManagerAPI pra interface
   modManager.ts    tudo que mexe em disco ou na rede
-  sources.ts       fontes de mods (sp-mod.com, Forge Alt)
+  sources.ts       fontes de mods (sp-mod.com)
   http.ts          requisições de rede (pilha do Chromium, com o fetch do Node de reserva)
-  launch.ts        inicia o servidor e o launcher do SPT
+  launch.ts        inicia o servidor e o launcher do SPT (start do cmd no Windows, terminal/wine no Linux)
+  health.ts        verificação da instalação, correções e quarentena
+  addons.ts        instala/remove addons dentro da pasta do mod-pai
+  connection.ts    o diagnóstico do "Testar conexão"
   profiles.ts      perfis de mods (trocar, exportar, importar)
   transfer.ts      transfere a lista de mods ativa entre instalações SPT
   modStem.ts       radical do nome e casamento de ports na espera
   peVersion.ts     lê a versão do SPT do SPT.Server.exe
+  dotnet.ts        lê o ID, a versão, as dependências e a versão do SPT de dentro do DLL do mod
 src/
   App.tsx          a interface
   modTree.ts       agrupa as partes dos mods na lista em árvore
+  dependents.ts    quem ainda precisa de um mod que você vai desativar ou remover
   theme.ts         temas, cor de destaque e modo daltônico
   i18n.ts          os 7 dicionários
   reportError.ts   monta o relato de erro
@@ -186,7 +213,7 @@ scripts/           scripts de investigação avulsos
 ```
 
 ### Testes
-Cada arquivo em `tests/` cobre uma área, e a maioria trabalha em pastas temporárias de verdade. O `npm version` roda a suíte inteira antes e se recusa a subir a versão se algo falhar.
+Cada arquivo em `tests/` cobre uma área, e a maioria trabalha em pastas temporárias de verdade. Os DLLs pequenos de `tests/fixtures/` são compilados dos `.cs` ao lado deles (`gera.sh`). O `npm version` roda a suíte inteira antes e se recusa a subir a versão se algo falhar.
 
 ---
 

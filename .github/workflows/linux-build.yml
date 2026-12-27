@@ -1,0 +1,48 @@
+# Gera o build de Linux (AppImage + tar.gz) e anexa à release.
+#
+# O electron-builder não monta AppImage no Windows, onde sai o build principal.
+# Então, quando uma release é publicada, este job roda num Ubuntu, refaz o
+# build a partir da tag e sobe os dois arquivos na mesma release.
+# Também dá pra rodar na mão (Actions > Linux build > Run workflow): aí os
+# arquivos ficam como artefato do job, sem mexer em release nenhuma.
+name: Linux build
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm test
+
+      - run: npm run build && npx electron-builder --linux --publish never
+
+      - name: Anexar à release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" release/*.AppImage release/*.tar.gz --clobber
+
+      - name: Guardar como artefato
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            release/*.AppImage
+            release/*.tar.gz

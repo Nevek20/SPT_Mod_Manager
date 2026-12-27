@@ -1,16 +1,18 @@
 import fs from "fs";
+import os from "os";
 import { DownloadCache } from "./downloadCache";
 import { QueueError, type QueueTask } from "./downloadQueue";
 import path from "path";
 import { readExeProductVersion } from "./peVersion";
 import { httpFetch } from "./http";
-import { satisfaz, quaseSatisfaz } from "./semver";
+import { lerVersao, satisfaz, quaseSatisfaz } from "./semver";
 import { DEFAULT_SOURCE_KEY, getSourceByKey, type ModSource } from "./sources";
+import { lerAssembly, type AssemblyLido, type Referencia } from "./dotnet";
 import AdmZip from "adm-zip";
 import Seven from "node-7z";
 import { path7za } from "7zip-bin";
 import { createExtractorFromFile } from "node-unrar-js";
-import { ModInfo, ModType, RegistryEntry, ModListComparison } from "./types";
+import { ClientLoader, ClientSptEffect, ModInfo, ModType, RegistryEntry, ModListComparison } from "./types";
 
 /**
  * Lê a versão do SPT a partir de SPT_Data/Server/configs/core.json — é o mesmo arquivo
@@ -99,6 +101,15 @@ export function detectSptSemver(sptPath: string, serverRoot?: string): string | 
     if (!root) continue;
     for (const exe of SERVER_EXE_CANDIDATES) {
       const version = readExeProductVersion(path.join(root, exe));
+      if (version) return version;
+    }
+  }
+  // Servidor nativo de Linux: o executável é ELF, sem bloco de versão do
+  // Windows. Os assemblies .NET ao lado dele têm.
+  for (const root of [serverRoot, sptPath]) {
+    if (!root) continue;
+    for (const dll of SERVER_VERSION_DLLS) {
+      const version = readExeProductVersion(path.join(root, dll));
       if (version) return version;
     }
   }
@@ -216,8 +227,29 @@ export function detectArchiveFormat(archivePath: string): ArchiveFormat | "html"
 // evita chegar perto do teto por causa de overhead interno.
 const LARGE_ARCHIVE_THRESHOLD_BYTES = 1_500_000_000;
 
+let sevenZipExecutavel: string | undefined;
+
 function sevenZipBinary(): string {
-  return resolveUnpackedBinaryPath(path7za);
+  const original = resolveUnpackedBinaryPath(path7za);
+  if (process.platform === "win32") return original;
+  if (sevenZipExecutavel) return sevenZipExecutavel;
+  // Linux: o 7za pode chegar sem permissão de execução (pacote montado no
+  // Windows, que não guarda esse bit), e dentro do AppImage o arquivo é só
+  // leitura. Nesse caso usa uma cópia executável na pasta temporária.
+  try {
+    fs.accessSync(original, fs.constants.X_OK);
+    sevenZipExecutavel = original;
+  } catch {
+    try {
+      const copia = path.join(os.tmpdir(), "spt-mod-manager-7za");
+      fs.copyFileSync(original, copia);
+      fs.chmodSync(copia, 0o755);
+      sevenZipExecutavel = copia;
+    } catch {
+      return original;
+    }
+  }
+  return sevenZipExecutavel;
 }
 
 /** O 7za.exe está onde deveria? Falta quando o app roda de dentro de um .zip/.rar sem extrair. */
@@ -255,7 +287,7 @@ function extractWithSevenZip(archivePath: string, destDir: string): Promise<void
 export const DAMAGED_ARCHIVE_MESSAGE =
   "The archive is damaged or incomplete, so it can't be opened. Download it again; if it keeps failing, the file on the mod page itself may be broken.";
 
-async function extractArchive(archivePath: string, destDir: string): Promise<void> {
+export async function extractArchive(archivePath: string, destDir: string): Promise<void> {
   const porExtensao = path.extname(archivePath).toLowerCase();
   const detectado = detectArchiveFormat(archivePath);
   if (detectado === "empty") throw new Error("The downloaded file is empty. Download it again.");
@@ -346,6 +378,13 @@ const CLIENT_PLUGINS_DISABLED_DIR = ["BepInEx", "plugins.disabled"];
 // patchers/), e desabilitar só o plugin deixava o patcher ativo — pior que não desabilitar,
 // porque o mod fica meio ligado.
 const CLIENT_PATCHERS_DIR = ["BepInEx", "patchers"];
+/**
+ * Prepatchers de mod de SERVIDOR (SPT 4.x): user/patchers/<GUID do mod>/<algo>.json.
+ * O servidor percorre TODA pasta daqui antes de carregar qualquer mod, e uma
+ * pasta sem .json derruba ele ("Failed to locate an enum prepatch JSON file
+ * for mod"). Ver SPTarkov.Server/Modding/ModLoader.cs (LoadPrepatchesForPrepatchPass).
+ */
+export const SERVER_PATCHERS_DIR = ["user", "patchers"];
 const CLIENT_PATCHERS_DISABLED_DIR = ["BepInEx", "patchers.disabled"];
 
 /**
@@ -355,8 +394,18 @@ const CLIENT_PATCHERS_DISABLED_DIR = ["BepInEx", "patchers.disabled"];
  * "tudo" e mande remover: fazer isso quebra a instalação inteira da SPT (foi exatamente
  * o que aconteceu removendo "spt/spt-core.dll"). Se a SPT algum dia renomear esses
  * arquivos, o certo é ampliar esta lista — errar pro lado de "não mexer".
+ *
+ * Renomeou no 5.0: a pasta virou "sptushonka", e o prepatcher também mudou de nome.
+ * Sem eles aqui, o núcleo do SPT 5 aparecia como um mod qualquer na lista.
  */
-const PROTECTED_CLIENT_PLUGIN_NAMES = new Set(["spt", "spt-core.dll"]);
+const PROTECTED_CLIENT_PLUGIN_NAMES = new Set(["spt", "spt-core.dll", "sptushonka"]);
+/** O mesmo, em BepInEx/patchers: o prepatcher do SPT (4.x e 5.x). */
+const PROTECTED_CLIENT_PATCHER_NAMES = new Set(["spt-prepatch.dll", "sptushonka-prepatch.dll"]);
+/** DLL principal do client do SPT, que diz de que versão ele é: 5.x e 4.x. */
+export const SPT_CORE_DLLS = [
+  ["sptushonka", "SPTushonka.Core.dll"],
+  ["spt", "spt-core.dll"]
+];
 
 /**
  * Muitos client mods se instalam como "plugins/Mod.dll" + "plugins/Mod/" (a pasta com
@@ -402,6 +451,7 @@ function findRelatedPatcherFiles(dir: string, modId: string, manifestFiles: stri
     .readdirSync(dir, { withFileTypes: true })
     .filter((entry) => {
       const lower = entry.name.toLowerCase();
+      if (PROTECTED_CLIENT_PATCHER_NAMES.has(lower)) return false; // é do SPT, nunca de um mod
       if (fromManifest.has(lower)) return true;
       const base = lower.replace(/\.dll$/i, "");
       if (base === modBase) return true;
@@ -411,13 +461,14 @@ function findRelatedPatcherFiles(dir: string, modId: string, manifestFiles: stri
     .map((entry) => path.join(dir, entry.name));
 }
 
-function isProtectedClientEntry(name: string): boolean {
+export function isProtectedClientEntry(name: string): boolean {
   return PROTECTED_CLIENT_PLUGIN_NAMES.has(name.toLowerCase());
 }
 
 /**
  * Um caminho relativo (dentro do arquivo do mod) que cairia em cima do núcleo do client
- * da SPT — "BepInEx/plugins/spt/..." ou "BepInEx/plugins/spt-core.dll".
+ * da SPT — "BepInEx/plugins/spt/...", "BepInEx/plugins/sptushonka/..." (5.0) ou o
+ * prepatcher dela em "BepInEx/patchers".
  *
  * Alguns mods empacotam a árvore inteira da SPT junto, incluindo uma cópia (geralmente
  * mais antiga) desses arquivos. Sem essa checagem, instalar um mod desses sobrescrevia o
@@ -427,12 +478,16 @@ function isProtectedClientEntry(name: string): boolean {
  * Isso é diferente da proteção que já existia: aquela impede LISTAR e REMOVER o core;
  * esta impede SOBRESCREVER durante a instalação.
  */
-function isProtectedInstancePath(relPath: string): boolean {
+export function isProtectedInstancePath(relPath: string): boolean {
   const parts = relPath.replace(/\\/g, "/").toLowerCase().split("/").filter(Boolean);
-  const pluginsAt = parts.findIndex((seg, i) => seg === "plugins" && parts[i - 1] === "bepinex");
-  if (pluginsAt === -1) return false;
-  const next = parts[pluginsAt + 1];
-  return next !== undefined && PROTECTED_CLIENT_PLUGIN_NAMES.has(next);
+  const bepinex = parts.indexOf("bepinex");
+  if (bepinex === -1) return false;
+  const [pasta, nome] = [parts[bepinex + 1], parts[bepinex + 2]];
+  if (nome === undefined) return false;
+  return (
+    (pasta === "plugins" && PROTECTED_CLIENT_PLUGIN_NAMES.has(nome)) ||
+    (pasta === "patchers" && PROTECTED_CLIENT_PATCHER_NAMES.has(nome))
+  );
 }
 
 function p(sptPath: string, parts: string[]): string {
@@ -512,6 +567,8 @@ export interface DllModMetadata {
    * porque servem pra outra coisa: explicar integração entre mods.
    */
   optionalDependencies?: string[];
+  /** Client: pra que geração do SPT este plugin foi compilado. Ver ClientLoader. */
+  clientLoader?: ClientLoader;
 }
 
 /**
@@ -622,8 +679,17 @@ function looksLikeModName(value: string): boolean {
  * Sem essa distinção, os quatro do ozen virariam "dependência faltando".
  */
 function parseServerModMetadata(utf16: string[]): DllModMetadata | null {
-  const anchor = utf16.findIndex((v) => v === "ModMetadata");
-  if (anchor === -1) return null;
+  let anchor = utf16.findIndex((v) => v === "ModMetadata");
+  if (anchor === -1) {
+    // O nome do record é do autor: o SAIN chama o dele de "SAINServermodMetadata".
+    // O que não muda é o rótulo "ModGuid = " que o ToString do record gera, e ele
+    // só existe no metadata de mod de servidor do SPT 4. A âncora fica logo antes
+    // (e antes do " { ", quando ele vem separado).
+    const rotuloGuid = utf16.findIndex((v) => /^,?\s*ModGuid\s*=\s*$/.test(v));
+    if (rotuloGuid === -1) return null;
+    anchor = rotuloGuid - 1;
+    if (anchor >= 0 && DLL_ABERTURA_RE.test(utf16[anchor])) anchor--;
+  }
 
   // Consome o cabeçalho: a abertura do bloco e a sequência de rótulos, se houver.
   // Sem rótulo nenhum é o layout 4.0, e a janela começa logo aqui.
@@ -667,10 +733,34 @@ function parseServerModMetadata(utf16: string[]): DllModMetadata | null {
   const ehVersao = (v: string) => DLL_VERSION_RE.test(v);
   const ehConstraint = (v: string) => DLL_CONSTRAINT_RE.test(v) && /\d/.test(v);
 
-  // O PRIMEIRO GUID é o do próprio mod: ModGuid abre a lista de campos em todos
-  // os 29 mods medidos. Os demais são dependência ou incompatibilidade.
-  const primeiroGuid = janela.findIndex(ehGuid);
-  const guid = primeiroGuid >= 0 ? janela[primeiroGuid] : undefined;
+  // Onde está o GUID do próprio mod. Os valores seguem a ordem dos rótulos, e
+  // na grande maioria ModGuid abre a lista: aí o PRIMEIRO GUID é o do mod e os
+  // demais são dependência ou incompatibilidade.
+  //
+  // Mas há mod que declara ModGuid DEPOIS de Url/License (caso real: Hood's
+  // Gambler Trader 2.0.1, relato do jsheppard). O corte acima para no link, e
+  // "o primeiro GUID" virava a DEPENDÊNCIA (com.wtt.contentbackport): o app
+  // passava a tratar o Gambler Trader como o Content Backport, e a checagem de
+  // atualização instalava um mod no lugar do outro. Quando os rótulos dizem que
+  // o GUID vem depois do link, ele é lido logo depois do corte.
+  const iRotGuid = rotulos.indexOf("ModGuid");
+  const guidDepoisDoLink =
+    iRotGuid >= 0 &&
+    ["Url", "License"].some((r) => {
+      const k = rotulos.indexOf(r);
+      return k >= 0 && k < iRotGuid;
+    });
+  let guid: string | undefined;
+  let primeiroGuid = -1;
+  if (guidDepoisDoLink) {
+    // Depois do corte: pula o próprio link/licença e pega o primeiro GUID logo ali.
+    const inicio = fim >= 0 ? fim : janela.length;
+    guid = bruta.slice(inicio, inicio + 4).find(ehGuid);
+  }
+  if (!guid) {
+    primeiroGuid = janela.findIndex(ehGuid);
+    guid = primeiroGuid >= 0 ? janela[primeiroGuid] : undefined;
+  }
 
   const version = janela.find(ehVersao);
   // A primeira constraint é o SptVersion; as seguintes pertencem a dependências.
@@ -695,7 +785,11 @@ function parseServerModMetadata(utf16: string[]): DllModMetadata | null {
   const declarouIncompat = rotulos.includes("Incompatibilities");
   const dependencies: ModDependency[] = [];
   const incompatibilities: string[] = [];
-  for (let k = primeiroGuid + 1; k >= 1 && k < janela.length; k++) {
+  // Com o GUID do mod fora da janela (depois do link), toda a janela é
+  // dependência/incompatibilidade: começa do zero.
+  // Sem GUID nenhum, não há âncora: nada é classificado (como antes).
+  const inicioDeps = guidDepoisDoLink && primeiroGuid === -1 ? 0 : primeiroGuid >= 0 ? primeiroGuid + 1 : -1;
+  for (let k = inicioDeps; k >= 0 && k < janela.length; k++) {
     const valor = janela[k];
     if (!ehGuid(valor)) continue;
     const seguinte = janela[k + 1];
@@ -841,10 +935,86 @@ export function parseModMetadataFromStrings(
   return parseClientModMetadata(ascii) ?? {};
 }
 
+/** Uma faixa de versão, e não o GUID da próxima dependência. */
+const PARECE_FAIXA_RE = /^\s*[v~^<>=*\d]/i;
+
+/**
+ * Metadata lida pelo formato .NET (dotnet.ts). null quando o DLL não declara
+ * nenhuma: é um ajudante, ou está do lado errado.
+ */
+function metadataDoAssembly(a: AssemblyLido, lado: LadoDoMod): DllModMetadata | null {
+  const s = a.servidor;
+  if (s) {
+    const dependencies: ModDependency[] = [];
+    const pares = s.ModDependencies ?? []; // guid, faixa, guid, faixa...
+    for (let i = 0; i < pares.length; i++) {
+      const temFaixa = PARECE_FAIXA_RE.test(pares[i + 1] ?? "");
+      dependencies.push({ guid: pares[i], constraint: temFaixa ? pares[i + 1] : "*" });
+      if (temFaixa) i++;
+    }
+    return {
+      guid: s.ModGuid?.[0],
+      name: s.Name?.[0],
+      author: s.Author?.[0],
+      version: s.Version?.[0],
+      sptVersion: s.SptVersion?.[0],
+      dependencies: dependencies.length > 0 ? dependencies : undefined,
+      incompatibilities: s.Incompatibilities
+    };
+  }
+  if (lado === "server" || a.plugins.length === 0) return null;
+  const { guid, name, version } = a.plugins[0];
+  const obrigatorias = a.dependencias.filter((d) => !d.opcional).map(({ guid, constraint }) => ({ guid, constraint }));
+  const opcionais = a.dependencias.filter((d) => d.opcional).map((d) => d.guid);
+  return {
+    guid,
+    name,
+    version,
+    dependencies: obrigatorias.length > 0 ? obrigatorias : undefined,
+    optionalDependencies: opcionais.length > 0 ? opcionais : undefined,
+    ...alvoDoPlugin(a.referencias)
+  };
+}
+
+/** O que só existe em cada geração do client: o assembly do BepInEx e os do próprio SPT. */
+const GERACOES: { loader: ClientLoader; bepinex: string; spt: RegExp }[] = [
+  { loader: "il2cpp", bepinex: "BepInEx.Core", spt: /^sptushonka\./i },
+  { loader: "mono", bepinex: "BepInEx", spt: /^spt-(common|core|custom|debugging|reflection|singleplayer)$/i }
+];
+
+/**
+ * Pra que SPT um DLL de client foi compilado. Não existe campo pra isso no
+ * BepInPlugin, mas a referência aos DLLs do SPT guarda a versão deles, que desde
+ * o 4.1 é a do SPT. Antes disso era quase sempre 1.0.0.0, que só diz "anterior
+ * ao 4.1". São as referências que o próprio SPT confere ao abrir o jogo.
+ */
+export function alvoDoPlugin(referencias: Referencia[]): Pick<DllModMetadata, "sptVersion" | "clientLoader"> {
+  const geracao = GERACOES.find((g) => referencias.some((r) => r.nome === g.bepinex || g.spt.test(r.nome)));
+  if (!geracao) return {};
+  const versoes = referencias
+    .filter((r) => geracao.spt.test(r.nome))
+    .map((r) => lerVersao(r.versao)!)
+    .sort((a, b) => b[0] - a[0] || b[1] - a[1]); // o SPT usa a maior
+  const [maior, menor] = versoes[0] ?? [];
+  return {
+    clientLoader: geracao.loader,
+    sptVersion: maior === undefined ? undefined : maior < 2 ? "<4.1" : `${maior}.${menor}`
+  };
+}
+
 export function readDllModMetadata(dllPath: string, lado: LadoDoMod = "auto"): DllModMetadata {
   try {
     const buffer = fs.readFileSync(dllPath);
     if (buffer.length < 2 || buffer[0] !== 0x4d || buffer[1] !== 0x5a) return {}; // não é PE ("MZ")
+
+    // Primeiro o leitor exato. Se o assembly é legível e não declara nada, o de
+    // client por texto só acharia os atributos genéricos de qualquer DLL (foi
+    // assim que o SAIN.Preset.Shared virou "mod"): sobra tentar o bloco com
+    // rótulos do servidor, que não se confunde com outra coisa.
+    const lido = lerAssembly(buffer);
+    if (lido) return metadataDoAssembly(lido, lado) ?? parseServerModMetadata(extractUtf16Strings(buffer)) ?? {};
+
+    // Ilegível como .NET (ofuscado, cortado): o leitor por texto de antes.
     const meta = parseModMetadataFromStrings(extractUtf16Strings(buffer), extractAsciiStrings(buffer), lado);
 
     // BepInDependency é atributo do BepInEx, então só faz sentido no client — e
@@ -862,7 +1032,9 @@ export function readDllModMetadata(dllPath: string, lado: LadoDoMod = "auto"): D
   }
 }
 
-function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): {
+const MODGUID_UTF16 = Buffer.from("ModGuid", "utf16le");
+
+interface MetadataDoMod {
   version?: string;
   author?: string;
   guid?: string;
@@ -871,17 +1043,42 @@ function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): {
   /** GUIDs exigidos, lidos do DLL. Sobe até o ModInfo pra que a interface saiba
    *  QUEM depende de uma lib sem ter que reler os DLLs a cada pergunta. */
   requiresGuids?: string[];
-} {
+  clientLoader?: ClientLoader;
+}
+
+function resumoDoDll(meta: DllModMetadata): MetadataDoMod {
+  return {
+    version: meta.version,
+    author: meta.author,
+    guid: meta.guid,
+    declaredName: meta.name,
+    sptVersion: meta.sptVersion,
+    // Só as obrigatórias: dependência opcional não justifica dizer que o
+    // mod "usa" a lib, e viraria ruído na explicação.
+    requiresGuids: meta.dependencies?.map((d) => d.guid),
+    clientLoader: meta.clientLoader
+  };
+}
+
+/**
+ * Biblioteca que um mod de client traz do lado (o Tyfon.UIFixes.Net.dll do UI
+ * Fixes) não declara mod nenhum: sobra a versão do próprio arquivo. 1.0.0 é o que
+ * o C# põe sozinho quando o autor não escreve nada, e viraria atualização falsa.
+ */
+function metadataDeBiblioteca(dll: string, lado: LadoDoMod): MetadataDoMod {
+  const versao = lado === "server" ? undefined : lerAssembly(fs.readFileSync(dll))?.versao;
+  return versao && versao !== "1.0.0" && versao !== "0.0.0" ? { version: versao } : {};
+}
+
+function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): MetadataDoMod {
   try {
     if (!fs.existsSync(modPath)) return {};
 
     // Client mod pode ser uma .dll solta, sem pasta própria.
     if (!fs.statSync(modPath).isDirectory()) {
-      if (modPath.toLowerCase().endsWith(".dll")) {
-        const meta = readDllModMetadata(modPath, lado);
-        return { version: meta.version, author: meta.author, guid: meta.guid, declaredName: meta.name, sptVersion: meta.sptVersion };
-      }
-      return {};
+      if (!modPath.toLowerCase().endsWith(".dll")) return {};
+      const meta = readDllModMetadata(modPath, lado);
+      return meta.guid || meta.version ? resumoDoDll(meta) : metadataDeBiblioteca(modPath, lado);
     }
 
     // SPT 3.x: package.json continua valendo quando existe.
@@ -894,23 +1091,41 @@ function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): {
       }
     }
 
-    // SPT 4.0: metadados dentro da DLL.
-    for (const dll of findFilesRecursive(modPath, ".dll")) {
+    // SPT 4 em diante: metadados dentro da DLL. Primeiro os DLLs que declaram
+    // metadata de verdade (BepInPlugin no client, ModGuid no servidor): numa
+    // pasta com ajudantes, o primeiro DLL em ordem alfabética podia ser um deles,
+    // e os atributos genéricos dele viravam GUID e versão do mod (o client do
+    // SAIN aparecia como "SAIN.Preset.Shared 4.5.1.0" em vez de me.sol.sain 4.5.1).
+    // Entre esses, o que tem o nome da pasta: "7Bpencil.WeaponCamoAndStickers"
+    // traz três plugins, e o primeiro no alfabeto é um secundário.
+    const nomeDaPasta = path.basename(modPath).toLowerCase();
+    const prioridade = (dll: string): number => {
+      if (path.basename(dll).slice(0, -4).toLowerCase() === nomeDaPasta) return 0;
+      try {
+        const b = fs.readFileSync(dll);
+        return b.includes("BepInPlugin") || b.includes("get_ModGuid") || b.includes(MODGUID_UTF16) ? 1 : 2;
+      } catch {
+        return 2;
+      }
+    };
+    const ordenados = findFilesRecursive(modPath, ".dll")
+      .map((dll) => ({ dll, ordem: prioridade(dll) }))
+      .sort((a, b) => a.ordem - b.ordem);
+    let principal: DllModMetadata | undefined;
+    for (const { dll, ordem } of ordenados) {
+      if (principal && (!principal.clientLoader || ordem === 2)) break;
       const meta = readDllModMetadata(dll, lado);
-      if (meta.version || meta.guid) {
-        return {
-          version: meta.version,
-          author: meta.author,
-          guid: meta.guid,
-          declaredName: meta.name,
-          sptVersion: meta.sptVersion,
-          // Só as obrigatórias: dependência opcional não justifica dizer que o
-          // mod "usa" a lib, e viraria ruído na explicação.
-          requiresGuids: meta.dependencies?.map((d) => d.guid)
-        };
+      if (!meta.version && !meta.guid) continue;
+      if (!principal) principal = meta;
+      // Pacote com um plugin pra cada geração do SPT: cada jogo carrega o seu,
+      // então a geração do principal não diz nada sobre o mod.
+      else if (meta.clientLoader !== principal.clientLoader) {
+        return resumoDoDll({ ...principal, clientLoader: undefined, sptVersion: undefined });
       }
     }
-    return {};
+    if (principal) return resumoDoDll(principal);
+    const [primeiro] = ordenados;
+    return primeiro && (primeiro.ordem === 0 || ordenados.length === 1) ? metadataDeBiblioteca(primeiro.dll, lado) : {};
   } catch {
     return {};
   }
@@ -933,7 +1148,13 @@ export function resolveModPath(
   );
   return path.join(dir, mod.id);
 }
-const SERVER_EXE_CANDIDATES = ["SPT.Server.exe", "Aki.Server.exe"];
+// SPT 4 também sai com build nativo de Linux (SPT.Server.Linux / SPT.Launcher.Linux).
+// No Linux o nativo vem primeiro: o .exe ali só roda pelo Wine.
+const SERVER_EXE_WINDOWS = ["SPT.Server.exe", "Aki.Server.exe"];
+const SERVER_EXE_LINUX = ["SPT.Server.Linux"];
+const SERVER_EXE_CANDIDATES = [...SERVER_EXE_WINDOWS, ...SERVER_EXE_LINUX];
+/** Fonte da versão do SPT quando não há .exe (servidor nativo de Linux): os assemblies .NET têm o mesmo bloco de versão. */
+const SERVER_VERSION_DLLS = ["SPT.Server.Linux.dll", "SPT.Server.dll", "SPTarkov.Server.dll", "SPTarkov.Server.Core.dll"];
 const CLIENT_EXE_CANDIDATES = ["EscapeFromTarkov.exe"];
 
 function hasClientMarkers(dir: string): boolean {
@@ -941,7 +1162,13 @@ function hasClientMarkers(dir: string): boolean {
 }
 
 /** Prova FORTE de raiz do servidor: o executável dele. */
-const LAUNCHER_EXE_CANDIDATES = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
+const LAUNCHER_EXE_WINDOWS = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
+const LAUNCHER_EXE_LINUX = ["SPT.Launcher.Linux"];
+
+function candidatosPorPlataforma(alvo: "server" | "launcher", plataforma: NodeJS.Platform): string[] {
+  const [win, linux] = alvo === "server" ? [SERVER_EXE_WINDOWS, SERVER_EXE_LINUX] : [LAUNCHER_EXE_WINDOWS, LAUNCHER_EXE_LINUX];
+  return plataforma === "win32" ? win : [...linux, ...win];
+}
 
 /**
  * Onde está o executável do servidor ou do launcher desta instância.
@@ -950,8 +1177,14 @@ const LAUNCHER_EXE_CANDIDATES = ["SPT.Launcher.exe", "Aki.Launcher.exe"];
  * conforme a versão e o jeito de instalar: raiz do jogo, raiz do servidor ou uma
  * subpasta direta da raiz do jogo. Procura nessa ordem e devolve o primeiro.
  */
-export function findSptExecutable(clientRoot: string, serverRoot: string, alvo: "server" | "launcher"): string | null {
-  const nomes = alvo === "server" ? SERVER_EXE_CANDIDATES : LAUNCHER_EXE_CANDIDATES;
+export function findSptExecutable(
+  clientRoot: string,
+  serverRoot: string,
+  alvo: "server" | "launcher",
+  plataforma: NodeJS.Platform = process.platform
+): string | null {
+  // No Windows o build de Linux nunca serve: nem procura.
+  const nomes = candidatosPorPlataforma(alvo, plataforma);
   const pastas = alvo === "server" ? [serverRoot, clientRoot] : [clientRoot, serverRoot];
   try {
     for (const entrada of fs.readdirSync(clientRoot, { withFileTypes: true })) {
@@ -1279,7 +1512,7 @@ function removeManifestEntry(sptPath: string, id: string) {
 }
 
 /** Lista todo arquivo (recursivo) dentro de baseDir, com caminho relativo usando "/" sempre. */
-function listFilesRelative(baseDir: string, currentDir: string = baseDir): string[] {
+export function listFilesRelative(baseDir: string, currentDir: string = baseDir): string[] {
   let results: string[] = [];
   for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
     const full = path.join(currentDir, entry.name);
@@ -1378,6 +1611,59 @@ export function checkSptCompatibility(
   return r === null ? "unknown" : r ? "compatible" : "incompatible";
 }
 
+/**
+ * O que acontece com um mod de client feito pra outro SPT. São duas coisas
+ * diferentes, e nenhuma aparece no app nem no servidor:
+ *
+ *   "ignored": é de outra geração (Mono no 4, IL2CPP no 5). O BepInEx só carrega
+ *     plugin que referencia o assembly dele, então pula este sem mostrar nada.
+ *   "game-exits": é da mesma geração, mas de outra versão (4.0 no 4.1, 5.0 no
+ *     5.1). Desde o 4.1.3 o SPT confere isso ao abrir o jogo e, com um mod assim
+ *     na pasta, mostra "Outdated Mods" e fecha (PluginValidator no 4.x,
+ *     StartupChecks no 5.x).
+ *
+ * Antes do 4.1.3 ninguém confere, e mod de versão vizinha costuma funcionar:
+ * o app também não diz nada.
+ */
+export function efeitoNoClient(
+  mod: Pick<ModInfo, "sptVersion" | "clientLoader">,
+  instanceVersion: string | undefined
+): ClientSptEffect | undefined {
+  const v = lerVersao(instanceVersion);
+  if (!v) return undefined;
+  if (mod.clientLoader && mod.clientLoader !== (v[0] >= 5 ? "il2cpp" : "mono")) return "ignored";
+  if (!satisfaz(">=4.1.3", instanceVersion)) return undefined;
+  return satisfaz(mod.sptVersion, instanceVersion) === false ? "game-exits" : undefined;
+}
+
+/**
+ * A versão do SPT escolhida à mão ainda vale? Ela foi escolhida pro SPT que
+ * estava na pasta. Atualizado por cima (4.1 pro 5.0), a escolha velha seguiria
+ * filtrando o catálogo e baixando o arquivo da versão errada.
+ *
+ * `instaladaNaEscolha` é null em config de antes da 0.9.0, que não guardava isso:
+ * aí só outra versão maior prova que o SPT mudou.
+ */
+export function escolhaAindaVale(escolhida: string, instaladaNaEscolha: string | null, instalada: string | undefined): boolean {
+  if (!instalada) return true; // não deu pra ler: não descarta a escolha no escuro
+  if (instaladaNaEscolha) return instaladaNaEscolha === instalada;
+  const a = lerVersao(escolhida);
+  const b = lerVersao(instalada);
+  return !a || !b || a[0] === b[0];
+}
+
+/** Selo de compatibilidade com o SPT, pela regra do lado em que o mod roda. */
+export function compatibilidadeComSpt(
+  mod: ModInfo,
+  instanceVersion: string | undefined
+): Pick<ModInfo, "sptCompatibility" | "clientSptEffect"> {
+  const sptCompatibility = checkSptCompatibility(mod.sptVersion, instanceVersion);
+  if (mod.type !== "client") return { sptCompatibility };
+  const clientSptEffect = efeitoNoClient(mod, instanceVersion);
+  if (clientSptEffect) return { sptCompatibility: "incompatible", clientSptEffect };
+  return { sptCompatibility: sptCompatibility === "incompatible" ? "unknown" : sptCompatibility };
+}
+
 export function detectConflicts(clientRoot: string, serverRoot: string): ConflictReport {
   const clientFileConflicts: { fileName: string; mods: string[] }[] = [];
   const dllOwners = new Map<string, Set<string>>();
@@ -1456,6 +1742,82 @@ function resolveManifestFilePath(clientRoot: string, serverRoot: string, relPath
   return path.join(base, relPath);
 }
 
+/**
+ * Depois de apagar um arquivo solto, apaga as pastas que ficaram vazias,
+ * subindo até dois níveis abaixo da raiz (user/patchers, BepInEx/config...),
+ * que ficam. Uma pasta vazia em user/patchers/<GUID> derruba o servidor do SPT
+ * 4 (relato do urmom2221 com o ISB Special Forces): o arquivo saía, a pasta não.
+ */
+export function podarPastasVazias(dir: string, raizes: string[]): void {
+  const ordenadas = [...new Set(raizes.map((r) => path.resolve(r)))].sort((a, b) => b.length - a.length);
+  let atual = path.resolve(dir);
+  for (let i = 0; i < 30; i++) {
+    const raiz = ordenadas.find((r) => atual.startsWith(r + path.sep));
+    if (!raiz) return;
+    if (path.relative(raiz, atual).split(path.sep).filter(Boolean).length < 3) return;
+    try {
+      if (fs.readdirSync(atual).length > 0) return;
+      fs.rmdirSync(atual);
+    } catch {
+      return;
+    }
+    atual = path.dirname(atual);
+  }
+}
+
+function apagarArquivoSolto(clientRoot: string, serverRoot: string, relPath: string): boolean {
+  const alvo = resolveManifestFilePath(clientRoot, serverRoot, relPath);
+  if (!fs.existsSync(alvo)) {
+    podarPastasVazias(path.dirname(alvo), [clientRoot, serverRoot]);
+    return false;
+  }
+  fs.rmSync(alvo, { force: true });
+  podarPastasVazias(path.dirname(alvo), [clientRoot, serverRoot]);
+  return true;
+}
+
+/**
+ * Remove o prepatcher (user/patchers/<GUID>) de um mod de servidor que saiu.
+ * Não mexe se outra pasta de mod de servidor, ativa ou desativada, declara o
+ * mesmo GUID: aí o prepatcher é dela também. Devolve quantas pastas saíram.
+ */
+export function removerPatcherDoServidor(serverRoot: string, guid: string | undefined): number {
+  if (!guid || !/^[A-Za-z0-9_.-]+$/.test(guid)) return 0;
+  const g = guid.toLowerCase();
+  for (const partes of [SERVER_MODS_DIR, SERVER_MODS_DISABLED_DIR]) {
+    const base = p(serverRoot, partes);
+    let nomes: string[] = [];
+    try {
+      nomes = fs.readdirSync(base);
+    } catch {
+      continue;
+    }
+    for (const nome of nomes) {
+      const pasta = path.join(base, nome);
+      try {
+        if (!fs.statSync(pasta).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      if (readModMetadata(pasta, "server").guid?.toLowerCase() === g) return 0;
+    }
+  }
+  let removidas = 0;
+  const base = p(serverRoot, SERVER_PATCHERS_DIR);
+  let entradas: fs.Dirent[] = [];
+  try {
+    entradas = fs.readdirSync(base, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const e of entradas) {
+    if (!e.isDirectory() || e.name.toLowerCase() !== g) continue;
+    fs.rmSync(path.join(base, e.name), { recursive: true, force: true });
+    removidas++;
+  }
+  return removidas;
+}
+
 export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
   const registry = loadRegistry(clientRoot);
   const registryIds = new Set(registry.map((r) => r.id));
@@ -1522,6 +1884,7 @@ export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
       // do runtime do mod e nem sempre é o mesmo — serve de plano B pra quem foi
       // instalado por fora do app.
       guid: registryEntry?.forgeGuid ?? metadata.guid,
+      dllGuid: metadata.guid,
       // Nome publicado na Forge. Diferente de version/author, ele NÃO entra como
       // fallback do nome exibido: o nome da linha é o da pasta (que o usuário pode
       // ter renomeado), e este aqui serve pra linha-pai da árvore, onde as duas
@@ -1540,6 +1903,7 @@ export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
           ? registryEntry.forgeId
           : idDoCasamento(casamentos, cleanName),
       sptVersion: metadata.sptVersion,
+      clientLoader: metadata.clientLoader,
       requiresGuids: metadata.requiresGuids,
       packageId: registryEntry?.packageId,
       installedAt: registryEntry?.installedAt,
@@ -1717,6 +2081,22 @@ export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
     }
   }
 
+  // O mesmo mod nas duas pastas, ativa e desativada (relato do Borisott: um
+  // desativar em massa que parou no meio, seguido de mover pastas na mão). As
+  // duas cópias têm o mesmo nome e o mesmo tipo, e o resto do app as tratava
+  // como uma coisa só: viravam "partes" da mesma linha, e remover a cópia
+  // desativada levava a ativa junto. Marcadas, cada cópia vira linha própria e
+  // as ações tocam só nela.
+  const estados = new Map<string, Set<boolean>>();
+  for (const m of mods) {
+    if (m.manifestOnly) continue;
+    const k = `${m.type}:${m.id}`;
+    estados.set(k, (estados.get(k) ?? new Set()).add(m.enabled));
+  }
+  for (const m of mods) {
+    if (!m.manifestOnly && estados.get(`${m.type}:${m.id}`)?.size === 2) m.duplicateOnDisk = true;
+  }
+
   return mods.sort((a, b) => a.loadOrder - b.loadOrder || a.name.localeCompare(b.name));
 }
 
@@ -1865,7 +2245,7 @@ export async function installModFromArchive(
  * dentro deles pra raiz da extração. Assim o resto da lógica funciona sem saber que o
  * embrulho existiu. É tudo dentro da pasta temporária, então mover é barato.
  */
-function flattenWrapperDirs(mergeRoot: string): void {
+export function flattenWrapperDirs(mergeRoot: string): void {
   for (const entry of fs.readdirSync(mergeRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const lower = entry.name.toLowerCase();
@@ -1896,6 +2276,41 @@ function flattenWrapperDirs(mergeRoot: string): void {
   }
 }
 
+/** Pastas do SPT dentro de um pacote, escritas como ele as procura. */
+const PASTAS_DO_SPT: Record<string, string[]> = {
+  BepInEx: ["plugins", "patchers", "config"],
+  user: ["mods", "patchers"]
+};
+
+/**
+ * Acerta maiúsculas e minúsculas das pastas do SPT num pacote já extraído. O zip do
+ * Quest Tracker 1.7.0 traz "BepInEx/Plugins": no Windows é a mesma pasta, mas no
+ * Linux é outra, o mod ia pra lá, o jogo não lia e a lista mostrava um item sem nome.
+ * No Windows, só evita que os arquivos dele pareçam avulsos na comparação de caminhos.
+ */
+function acertarCaixa(mergeRoot: string): void {
+  const acertar = (dir: string, certo: string) => {
+    // Pelos nomes listados, e não por existsSync: no Windows ele acharia a pasta
+    // com o nome errado, e juntar uma pasta com ela mesma apagaria tudo.
+    const pastas = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    let jaExiste = pastas.includes(certo);
+    for (const nome of pastas) {
+      if (nome === certo || nome.toLowerCase() !== certo.toLowerCase()) continue;
+      if (jaExiste) {
+        copyRecursive(path.join(dir, nome), path.join(dir, certo));
+        fs.rmSync(path.join(dir, nome), { recursive: true, force: true });
+      } else {
+        fs.renameSync(path.join(dir, nome), path.join(dir, certo));
+        jaExiste = true;
+      }
+    }
+    return jaExiste;
+  };
+  for (const [raiz, filhas] of Object.entries(PASTAS_DO_SPT)) {
+    if (acertar(mergeRoot, raiz)) for (const filha of filhas) acertar(path.join(mergeRoot, raiz), filha);
+  }
+}
+
 function performMerge(
   clientRoot: string,
   serverRoot: string,
@@ -1906,6 +2321,7 @@ function performMerge(
   forgeInfo?: ForgeInstallInfo
 ): InstallResult {
   flattenWrapperDirs(mergeRoot);
+  acertarCaixa(mergeRoot);
   const mergeEntries = fs.readdirSync(mergeRoot, { withFileTypes: true });
   const hasUserFolder = mergeEntries.some((e) => e.isDirectory() && e.name.toLowerCase() === "user");
   const hasBepInExFolder = mergeEntries.some((e) => e.isDirectory() && e.name.toLowerCase() === "bepinex");
@@ -2269,6 +2685,12 @@ export function discardPendingInstall(clientRoot: string, tmpDir: string): { suc
  * Move a pasta de um mod entre a pasta ativa e a .disabled. Devolve false quando não há
  * o que mover (não existe na origem, ou o destino já está ocupado).
  */
+/** Por que uma pasta de mod não pôde ser movida, em texto pra pessoa. */
+function mensagemDeMovimento(id: string, err: unknown): string {
+  const code = (err as NodeJS.ErrnoException)?.code ?? "unknown";
+  return `Couldn't move "${id}": it's in use by another program. Close the game, the SPT server and any folder window showing it, then try again. (${code})`;
+}
+
 function moveModEntry(clientRoot: string, serverRoot: string, id: string, type: ModType, enable: boolean): boolean {
   const isServer = type === "server";
   const base = isServer ? serverRoot : clientRoot;
@@ -2278,7 +2700,13 @@ function moveModEntry(clientRoot: string, serverRoot: string, id: string, type: 
   const to = enable ? path.join(activeDir, id) : path.join(disabledDir, id);
   if (!fs.existsSync(from) || fs.existsSync(to)) return false;
   ensureDir(enable ? activeDir : disabledDir);
-  fs.renameSync(from, to);
+  try {
+    fs.renameSync(from, to);
+  } catch {
+    // Parte irmã presa por outro programa: o mod principal já foi movido; esta
+    // fica onde está em vez de derrubar a operação inteira.
+    return false;
+  }
   return true;
 }
 
@@ -2319,7 +2747,23 @@ export function toggleMod(
   if (!fs.existsSync(from)) {
     return { success: false, message: "Mod file/folder not found: " + from };
   }
-  fs.renameSync(from, to);
+  // A mesma pasta já está do outro lado (mod duplicado nas duas pastas): mover
+  // falharia no Windows, ou pior, misturaria as duas versões. Explica em vez de
+  // tentar.
+  if (fs.existsSync(to)) {
+    return {
+      success: false,
+      message: `"${mod.id}" is in both the active and the disabled folder. Remove one of the two copies first.`
+    };
+  }
+  try {
+    fs.renameSync(from, to);
+  } catch (err) {
+    // Pasta presa por outro programa (servidor do SPT aberto, janela do Explorer
+    // na pasta, antivírus). Antes isso estourava e, numa ação em massa, parava
+    // tudo no meio e deixava os botões travados até reabrir o app.
+    return { success: false, message: mensagemDeMovimento(mod.id, err) };
+  }
 
   // A pasta de dados que acompanha um .dll solto precisa acompanhar o habilitar/
   // desabilitar também — senão o plugin é movido e os dados dele ficam pra trás.
@@ -2438,11 +2882,7 @@ export function uninstallMod(
     }
     let removedCount = 0;
     for (const relPath of files) {
-      const target = resolveManifestFilePath(clientRoot, serverRoot, relPath);
-      if (fs.existsSync(target)) {
-        fs.rmSync(target, { force: true });
-        removedCount++;
-      }
+      if (apagarArquivoSolto(clientRoot, serverRoot, relPath)) removedCount++;
     }
     removeManifestEntry(clientRoot, mod.id);
     removeFromRegistry(clientRoot, mod.id);
@@ -2456,7 +2896,39 @@ export function uninstallMod(
   if (!fs.existsSync(target)) {
     return { success: false, message: "Mod not found: " + target };
   }
-  fs.rmSync(target, { recursive: true, force: true });
+
+  // O mesmo mod também existe do outro lado (ativo/desativado). Confere no disco,
+  // não no que a interface mandou. Remover esta cópia apaga SÓ esta pasta: o
+  // registro, os patchers, os arquivos ligados e as outras partes do pacote são
+  // da cópia que fica. Antes, a remoção seguia o caminho normal e levava tudo,
+  // inclusive a cópia ativa (relato do Borisott: perdeu todos os mods).
+  const outraCopia = resolveModPath(clientRoot, serverRoot, { id: mod.id, type: mod.type, enabled: !mod.enabled });
+  if (fs.existsSync(outraCopia)) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch (err) {
+      return { success: false, message: mensagemDeMovimento(mod.id, err) };
+    }
+    return { success: true, message: "Duplicate copy removed. The other copy is still installed." };
+  }
+
+  // O GUID sai do DLL ANTES de apagar a pasta: é ele que dá nome ao prepatcher
+  // do servidor (user/patchers/<GUID>), que mora fora da pasta do mod.
+  const guidDoServidor = isServer ? readModMetadata(target, "server").guid : undefined;
+
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch (err) {
+    return { success: false, message: mensagemDeMovimento(mod.id, err) };
+  }
+
+  if (isServer) {
+    try {
+      removerPatcherDoServidor(serverRoot, guidDoServidor);
+    } catch {
+      // em uso: a checagem da instalação acha a sobra depois
+    }
+  }
 
   // Prepatchers do mod saem junto na remoção — nas duas pastas, já que o mod pode estar
   // desabilitado no momento em que é removido.
@@ -2502,11 +2974,7 @@ export function uninstallMod(
   if (orphanEntry && !siblingsStillInstalled) {
     const manifest = loadManifest(clientRoot);
     for (const relPath of manifest[orphanEntry.id] ?? []) {
-      const linkedTarget = resolveManifestFilePath(clientRoot, serverRoot, relPath);
-      if (fs.existsSync(linkedTarget)) {
-        fs.rmSync(linkedTarget, { force: true });
-        linkedFilesRemoved++;
-      }
+      if (apagarArquivoSolto(clientRoot, serverRoot, relPath)) linkedFilesRemoved++;
     }
     removeManifestEntry(clientRoot, orphanEntry.id);
     removeFromRegistry(clientRoot, orphanEntry.id);
@@ -2821,6 +3289,11 @@ export interface BlockingMod {
   constraint?: string;
 }
 
+export interface ForgeDuplicate {
+  guid: string;
+  mods: { name: string; version?: string }[];
+}
+
 export interface ForgeUpdateCheckResult {
   sptVersionUsed: string;
   updates: ForgeUpdateItem[];
@@ -2828,6 +3301,8 @@ export interface ForgeUpdateCheckResult {
   upToDate: ForgeUpdateItem[];
   incompatible: ForgeUpdateItem[];
   infoOnly: ForgeUpdateItem[];
+  /** Pastas do mesmo tipo que apontam pro mesmo mod: ficam fora da comparação. */
+  duplicates?: ForgeDuplicate[];
   unmatched: string[];
   skippedByBudget?: string[]; // não consultados: o orçamento de requisições acabou antes
 }
@@ -2841,27 +3316,27 @@ export interface ForgeSptVersion {
 // seletor em vez de depender de digitação livre (evita erro de digitação e
 // versão inválida).
 export async function getForgeSptVersions(): Promise<ForgeSptVersion[]> {
-  // A API não aceita version_major/minor/patch como parâmetro de ORDENAÇÃO
-  // (só como campo de dado) — pediria "3.9.0" depois de "3.10.0" se a gente
-  // ordenasse pela string "version" (comparação alfabética, não numérica).
-  // Pede os números separados e ordena certinho aqui mesmo.
-  const url = `${activeSource.apiBase}/spt/versions?per_page=50&fields=version,mod_count,version_major,version_minor,version_patch`;
+  // A API entrega no máximo 50 por página, e sem ordem as mais novas podem cair
+  // na segunda: com 57 versões cadastradas, o 5.0.0 e o 4.1.7 sumiam do seletor.
+  const url = `${activeSource.apiBase}/spt/versions?per_page=50&sort=-version&fields=version,mod_count,version_major,version_minor,version_patch`;
+  const list: { version: string; modCount: number; partes: number[] }[] = [];
   try {
-    const res = await forgeFetch(url);
-    if (!res.ok) return [];
-    const json: any = await lerJson(res, activeSource.label);
-    const list = (json?.data || []).map((v: any) => ({
-      version: v.version as string,
-      modCount: v.mod_count as number,
-      major: v.version_major ?? 0,
-      minor: v.version_minor ?? 0,
-      patch: v.version_patch ?? 0
-    }));
-    list.sort((a: any, b: any) => b.major - a.major || b.minor - a.minor || b.patch - a.patch);
-    return list.map(({ version, modCount }: any) => ({ version, modCount }));
+    for (let pagina = 1, ultima = 1; pagina <= ultima && pagina <= 10; pagina++) {
+      const res = await forgeFetch(`${url}&page=${pagina}`);
+      if (!res.ok) break;
+      const json: any = await lerJson(res, activeSource.label);
+      for (const v of json?.data ?? []) {
+        if (list.some((x) => x.version === v.version)) continue;
+        list.push({ version: v.version, modCount: v.mod_count, partes: [v.version_major ?? 0, v.version_minor ?? 0, v.version_patch ?? 0] });
+      }
+      ultima = Number(json?.meta?.last_page) || 1;
+    }
   } catch {
-    return [];
+    // fica com as páginas que chegaram
   }
+  // Reordena aqui, pelos números: não depende de a API comparar "3.10" com "3.9" direito.
+  list.sort(({ partes: a }, { partes: b }) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]);
+  return list.map(({ version, modCount }) => ({ version, modCount }));
 }
 
 function delay(ms: number): Promise<void> {
@@ -3213,8 +3688,9 @@ function rotuloEndpoint(url: string): string {
  */
 async function lerJson(res: Response, ondeVeio: string): Promise<any> {
   const texto = await res.text();
+  let json: any;
   try {
-    return JSON.parse(texto);
+    json = JSON.parse(texto);
   } catch {
     const tipo = res.headers.get("content-type") || "no content-type";
     const inicio = texto.trim().slice(0, 120).replace(/\s+/g, " ");
@@ -3222,6 +3698,69 @@ async function lerJson(res: Response, ondeVeio: string): Promise<any> {
       `${ondeVeio} responded ${res.status} ${res.statusText} instead of JSON ` +
         `(${tipo}). Start of response: ${inicio || "(empty)"}`
     );
+  }
+  aplicarBuilds(json, versaoSptParaBuilds());
+  return json;
+}
+
+/* --------------------------------------------------------------------------
+ * Builds por versão do SPT (sp-mod.com, dezembro de 2026).
+ *
+ * Uma versão de mod pode ter vários "builds", um arquivo por faixa de SPT
+ * (ex.: Volcano's Subtitle 2.4.2: ~4.1, ~4.0.13 e ~3.11). A API continua
+ * mandando o `link` e a `spt_version_constraint` da versão, mas o link é o do
+ * PRIMEIRO build e a faixa é a junção de todos ("~4.1 || ~4.0.13 || ~3.11"):
+ * quem estava no 4.0 instalava o arquivo do 4.1, e o app ainda dizia que era
+ * compatível.
+ *
+ * Aqui, logo depois de ler o JSON da fonte, toda versão com `builds` passa a
+ * ter o link, a faixa e o tamanho do build que serve pra versão do SPT da
+ * instância. O resto do app (busca, versões, dependências, perfis, addons...)
+ * continua lendo `link` como antes e já recebe o arquivo certo. Sem build que
+ * sirva, a versão fica como veio, e a faixa juntada já faz ela aparecer como
+ * incompatível. O /mods/updates já devolve o build certo sozinho.
+ * ------------------------------------------------------------------------ */
+let fornecedorVersaoSpt: (() => string | undefined) | null = null;
+
+/** O main informa de onde vem a versão do SPT da instância (override ou detectada). */
+export function configurarVersaoSptParaBuilds(fn: (() => string | undefined) | null) {
+  fornecedorVersaoSpt = fn;
+}
+
+function versaoSptParaBuilds(): string | undefined {
+  try {
+    return fornecedorVersaoSpt?.() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** O build que serve pra esta versão do SPT, ou undefined. Exportado pra teste. */
+export function escolherBuild(builds: unknown, versaoSpt: string | undefined): any | undefined {
+  if (!versaoSpt || !Array.isArray(builds)) return undefined;
+  return builds.find(
+    (b: any) => typeof b?.link === "string" && b.link && typeof b?.spt_version_constraint === "string" && satisfaz(b.spt_version_constraint, versaoSpt) === true
+  );
+}
+
+/** Reescreve, no lugar, toda versão com `builds` pro build da versão do SPT. Exportado pra teste. */
+export function aplicarBuilds(no: unknown, versaoSpt: string | undefined, profundidade = 0): void {
+  if (!versaoSpt || profundidade > 8 || no === null || typeof no !== "object") return;
+  if (Array.isArray(no)) {
+    for (const item of no) aplicarBuilds(item, versaoSpt, profundidade + 1);
+    return;
+  }
+  const obj = no as Record<string, any>;
+  if (Array.isArray(obj.builds) && obj.builds.length > 1 && typeof obj.link === "string") {
+    const b = escolherBuild(obj.builds, versaoSpt);
+    if (b) {
+      obj.link = b.link;
+      obj.spt_version_constraint = b.spt_version_constraint;
+      if (b.content_length !== undefined) obj.content_length = b.content_length;
+    }
+  }
+  for (const valor of Object.values(obj)) {
+    if (valor !== null && typeof valor === "object") aplicarBuilds(valor, versaoSpt, profundidade + 1);
   }
 }
 
@@ -3478,6 +4017,8 @@ function missAindaVale(entry: MatchCacheEntry | undefined, sourceKey: string): b
 }
 
 /** Fontes que herdaram a numeração da Forge original — o cache antigo vale nelas. */
+// "forge-alt" fica mesmo fora da lista de fontes: mod instalado por ela até a
+// 0.8.x tem esse id gravado, e ele vale no sp-mod.
 const LEGACY_ID_SOURCES = new Set(["sp-mod", "forge-alt"]);
 const LEGACY_SOURCE_KEY = "legacy-forge";
 
@@ -4527,8 +5068,57 @@ export async function findForgeDownloadForName(
   return { found: true, downloadLink: info.latestVersionLink, version: info.latestVersion, forgeName: info.forgeName };
 }
 
+/**
+ * GUID que diz QUAL mod é esta entrada, pra comparar uma com a outra. O do
+ * registro é o da página do catálogo e vale pra todas as partes do pacote: por
+ * ele, o plugin do UI Fixes e a biblioteca do lado pareciam duas cópias.
+ *
+ * Client sem GUID no DLL é biblioteca, não é um mod. Mod de servidor sem ele é o
+ * do SPT 3 (package.json), e aí o do registro é o que existe.
+ */
+export function guidDaEntrada(m: { type?: string; guid?: string; dllGuid?: string }): string | undefined {
+  return (m.dllGuid ?? (m.type === "client" ? undefined : m.guid))?.toLowerCase();
+}
+
+type ModChecado = { name: string; originalName: string; version?: string; guid?: string; dllGuid?: string; type?: string };
+
+/**
+ * Mais de uma entrada na mesma página do catálogo: cópia esquecida ou parte do
+ * mesmo mod? As duas pedem respostas opostas.
+ *
+ * - Cópia: o DLL declara o mesmo GUID. A consulta é por GUID, e com duas versões
+ *   dele ficava valendo uma só, com o nome da outra: o relato do jsheppard
+ *   ("atualizar WTT Armory de 2.0.5 pra 3.0.0" com a 3.0.0 instalada; uma sobra
+ *   da 2.0.5 em outra pasta). Pior, atualizar instalava por cima da pasta errada.
+ *   Sai da comparação e vai pra uma lista própria, até a pessoa resolver qual fica.
+ * - Parte: o DLL declara outro GUID, ou nenhum. É a biblioteca que o mod traz do
+ *   lado (Tyfon.UIFixes.Net.dll, do UI Fixes) ou um segundo plugin. Mandar
+ *   remover quebraria o mod: só sai da comparação, e o principal responde por ela.
+ *
+ * Tipos diferentes (metade servidor + metade cliente do mesmo pacote) são
+ * legítimos, e cada metade tem o seu principal.
+ */
+function separarCopias(mods: ModChecado[], guidDaPagina: string): { principais: ModChecado[]; copias: ModChecado[] } {
+  const daPagina = guidDaPagina.toLowerCase();
+  const guidDe = (m: ModChecado) => guidDaEntrada(m) ?? (m.type === "client" ? undefined : daPagina);
+  const comMod = mods.filter(guidDe);
+  const candidatos = comMod.length > 0 ? comMod : mods.slice(0, 1); // só a biblioteca: ela responde pelo mod
+
+  // Sem versão não há o que comparar: segue como antes, só pra informar a do catálogo.
+  const principais = candidatos.filter((m) => !m.version);
+  const copias: ModChecado[] = [];
+  const comVersao = candidatos.filter((m) => m.version);
+  for (const tipo of new Set(comVersao.map((m) => m.type))) {
+    const doTipo = comVersao.filter((m) => m.type === tipo);
+    const repetidos = doTipo.filter((m) => doTipo.some((o) => o.originalName !== m.originalName && guidDe(o) === guidDe(m)));
+    if (repetidos.length > 0) copias.push(...repetidos);
+    else principais.push(doTipo.find((m) => guidDe(m) === daPagina) ?? doTipo[0]);
+  }
+  return { principais, copias };
+}
+
 export async function checkForgeUpdates(
-  mods: { name: string; originalName: string; version?: string; guid?: string }[],
+  mods: ModChecado[],
   sptVersion: string,
   onProgress?: (done: number, total: number) => void,
   cacheRoot?: string
@@ -4543,6 +5133,8 @@ export async function checkForgeUpdates(
   const unmatched: string[] = [];
   const skippedByBudget: string[] = [];
   const infoOnly: ForgeUpdateItem[] = [];
+  const duplicates: ForgeDuplicate[] = [];
+  const porPagina = new Map<string, { latestVersion?: string; mods: ModChecado[] }>();
 
   // Resolve TODOS os mods de uma vez (poucas requisições em lote), em vez de uma
   // requisição por mod com pausa entre elas — muito mais rápido e com muito mais
@@ -4569,17 +5161,27 @@ export async function checkForgeUpdates(
       else unmatched.push(mod.name);
       continue;
     }
-    if (mod.version) {
-      // Tem versão local — entra na comparação de verdade contra o Forge.
-      pairs.push(`${info.identifier}:${mod.version}`);
-      nameByIdentifier.set(info.identifier, mod.name);
-    } else if (info.latestVersion) {
-      // Sem versão local pra comparar (ex: mod só de .dll, sem package.json) —
-      // mostra a versão mais recente conhecida como informação, sem alegar
-      // que é "atualização disponível" já que não sabemos a versão instalada.
-      infoOnly.push({ name: mod.name, recommendedVersion: info.latestVersion, reason: "no_local_version" });
-    } else {
-      unmatched.push(mod.name);
+    const pagina = porPagina.get(info.identifier) ?? { latestVersion: info.latestVersion, mods: [] };
+    pagina.mods.push(mod);
+    porPagina.set(info.identifier, pagina);
+  }
+
+  for (const [identifier, pagina] of porPagina) {
+    const { principais, copias } = separarCopias(pagina.mods, identifier);
+    if (copias.length > 0) duplicates.push({ guid: identifier, mods: copias.map((m) => ({ name: m.name, version: m.version })) });
+    for (const mod of principais) {
+      if (mod.version) {
+        // Tem versão local — entra na comparação de verdade contra o Forge.
+        pairs.push(`${identifier}:${mod.version}`);
+        nameByIdentifier.set(identifier, mod.name);
+      } else if (pagina.latestVersion) {
+        // Sem versão local pra comparar (ex: mod só de .dll, sem package.json) —
+        // mostra a versão mais recente conhecida como informação, sem alegar
+        // que é "atualização disponível" já que não sabemos a versão instalada.
+        infoOnly.push({ name: mod.name, recommendedVersion: pagina.latestVersion, reason: "no_local_version" });
+      } else {
+        unmatched.push(mod.name);
+      }
     }
   }
 
@@ -4591,7 +5193,8 @@ export async function checkForgeUpdates(
     incompatible: [],
     infoOnly,
     unmatched,
-    skippedByBudget
+    skippedByBudget,
+    duplicates
   };
   if (pairs.length === 0) return empty;
 
@@ -4737,7 +5340,8 @@ export async function checkForgeUpdates(
     ),
     infoOnly,
     unmatched,
-    skippedByBudget
+    skippedByBudget,
+    duplicates
   };
 }
 
@@ -5081,7 +5685,9 @@ export function criarTarefaDeDownload(
   serverRoot: string,
   downloadLink: string,
   suggestedName: string,
-  forgeInfo?: ForgeInstallInfo
+  forgeInfo?: ForgeInstallInfo,
+  /** Instalação própria (addons): recebe o arquivo baixado no lugar do instalador de mod. */
+  instalarArquivo?: (archivePath: string) => Promise<InstallResult>
 ): ForgeDownloadTask {
   const cache = cacheDownloads?.enabled ? cacheDownloads : null;
   const versao = forgeInfo?.version;
@@ -5273,7 +5879,9 @@ export function criarTarefaDeDownload(
   async function install(): Promise<InstallResult & { fromCache?: boolean }> {
     try {
       if (!baixado || !arquivoFinal) return { success: false, message: "Failed to download/install from Forge: nothing was downloaded." };
-      const result = await instalador(clientRoot, serverRoot, arquivoFinal, suggestedName, forgeInfo);
+      const result = instalarArquivo
+        ? await instalarArquivo(arquivoFinal)
+        : await instalador(clientRoot, serverRoot, arquivoFinal, suggestedName, forgeInfo);
       const instalou = result.success || !!result.needsConfirmation;
       if (cache && versao) {
         if (fromCache) {
@@ -5483,4 +6091,203 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateI
   } catch {
     return { updateAvailable: false, currentVersion };
   }
+}
+/* --------------------------------------------------------------------------
+ * Addons do catálogo (ver electron/addons.ts pra instalação).
+ * ------------------------------------------------------------------------ */
+export interface CatalogAddonVersion {
+  id: number;
+  version: string;
+  link: string;
+  /** Faixa de versão do mod-pai que esta versão do addon aceita. */
+  constraint?: string;
+  size?: number;
+  /** Serve na versão instalada do mod-pai? undefined = não dá pra saber (pai sem versão, addon desligado do pai, faixa ilegível). */
+  fits?: boolean;
+}
+
+export interface CatalogAddon {
+  id: number;
+  name: string;
+  teaser?: string;
+  thumbnail?: string;
+  detailUrl?: string;
+  modId: number;
+  /** Desligado do pai pelo autor: não depende mais de uma versão dele. */
+  detached: boolean;
+  downloads?: number;
+  author?: string;
+  versions: CatalogAddonVersion[];
+  /** Versão sugerida: a mais nova que aceita o pai instalado (ou a mais nova, se não dá pra saber). */
+  recommended?: CatalogAddonVersion;
+  /** false = nenhuma versão aceita o pai instalado; undefined = não dá pra saber. */
+  fitsParent?: boolean;
+}
+
+function lerAddon(a: any): CatalogAddon | null {
+  const id = Number(a?.id);
+  const modId = Number(a?.mod_id);
+  if (!Number.isInteger(id) || !Number.isInteger(modId) || typeof a?.name !== "string") return null;
+  const versions: CatalogAddonVersion[] = (Array.isArray(a.versions) ? a.versions : [])
+    .filter((v: any) => typeof v?.version === "string" && typeof v?.link === "string" && v.link)
+    .map((v: any) => ({
+      id: Number(v.id),
+      version: v.version,
+      link: v.link,
+      constraint: typeof v.mod_version_constraint === "string" && v.mod_version_constraint.trim() ? v.mod_version_constraint.trim() : undefined,
+      size: Number.isFinite(Number(v.content_length)) ? Number(v.content_length) : undefined
+    }));
+  // Mais nova primeiro: é a ordem do seletor de versão, igual ao de mods.
+  versions.sort((x, y) => compareVersionsLoose(y.version, x.version));
+  return {
+    id,
+    name: a.name,
+    teaser: typeof a.teaser === "string" ? a.teaser : undefined,
+    thumbnail: typeof a.thumbnail === "string" ? a.thumbnail : undefined,
+    detailUrl: typeof a.detail_url === "string" ? a.detail_url : undefined,
+    modId,
+    detached: !!a.is_detached,
+    downloads: Number.isFinite(Number(a.downloads)) ? Number(a.downloads) : undefined,
+    author: typeof a.owner?.name === "string" ? a.owner.name : undefined,
+    versions
+  };
+}
+
+/** Marca em cada versão se ela serve na versão instalada do pai. Exportado pra teste. */
+export function anotarVersoesAddon(addon: CatalogAddon, versaoPai?: string): CatalogAddon {
+  if (addon.detached || !versaoPai) return addon;
+  return {
+    ...addon,
+    versions: addon.versions.map((v) => {
+      if (!v.constraint) return { ...v, fits: true };
+      const r = satisfaz(v.constraint, versaoPai);
+      return r === null ? v : { ...v, fits: r };
+    })
+  };
+}
+
+/** Escolhe a versão do addon pra versão instalada do pai. Exportado pra teste. */
+export function escolherVersaoAddon(addon: CatalogAddon, versaoPai?: string): Pick<CatalogAddon, "recommended" | "fitsParent"> {
+  // A fonte devolve as versões da mais nova pra mais velha; não confiamos nisso.
+  const ordenadas = [...addon.versions].sort((a, b) => compareVersionsLoose(b.version, a.version));
+  if (ordenadas.length === 0) return {};
+  if (addon.detached || !versaoPai) return { recommended: ordenadas[0] };
+  let algumaLegivel = false;
+  for (const v of ordenadas) {
+    if (!v.constraint) return { recommended: v, fitsParent: true };
+    const r = satisfaz(v.constraint, versaoPai);
+    if (r === null) continue;
+    algumaLegivel = true;
+    if (r) return { recommended: v, fitsParent: true };
+  }
+  return algumaLegivel ? { recommended: ordenadas[0], fitsParent: false } : { recommended: ordenadas[0] };
+}
+
+function compareVersionsLoose(a: string, b: string): number {
+  const pa = a.split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = b.split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/**
+ * Addons publicados para os mods instalados. `pais` = id do mod na fonte ->
+ * versão instalada (pode faltar). Uma requisição por lote de 40 mods.
+ */
+export async function fetchAddonsForMods(pais: Record<number, string | undefined>): Promise<CatalogAddon[]> {
+  const ids = Object.keys(pais).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  const resultado: CatalogAddon[] = [];
+  for (let i = 0; i < ids.length; i += 40) {
+    const lote = ids.slice(i, i + 40);
+    let pagina = 1;
+    for (;;) {
+      const url = new URL(`${activeSource.apiBase}/addons`);
+      url.searchParams.set("filter[mod_id]", lote.join(","));
+      url.searchParams.set("include", "versions");
+      url.searchParams.set("per_page", "50");
+      url.searchParams.set("page", String(pagina));
+      const res = await forgeFetch(url.toString());
+      if (!res.ok) throw new Error(`${activeSource.label} responded HTTP ${res.status} listing addons.`);
+      const json: any = await lerJson(res, activeSource.label);
+      for (const a of Array.isArray(json?.data) ? json.data : []) {
+        const lido = lerAddon(a);
+        if (!lido || !lote.includes(lido.modId)) continue;
+        const addon = anotarVersoesAddon(lido, pais[lido.modId]);
+        resultado.push({ ...addon, ...escolherVersaoAddon(addon, pais[addon.modId]) });
+      }
+      const ultima = Number(json?.meta?.last_page) || 1;
+      if (pagina >= ultima || pagina >= 10) break;
+      pagina++;
+    }
+  }
+  return resultado;
+}
+
+/**
+ * Busca no catálogo de addons inteiro (aba de baixar mods, modo "Addons").
+ * A API aceita `sort` mas ignora: a ordem é sempre a dos mais novos. Por isso
+ * não há seletor de ordem. `pais` = mods instalados (id na fonte -> versão),
+ * pra escolher a versão certa do addon e saber se o pai está instalado.
+ */
+export async function browseAddons(
+  params: { query?: string; page?: number; modIds?: number[]; perPage?: number },
+  pais: Record<number, string | undefined>
+): Promise<{ items: (CatalogAddon & { parentName?: string; parentInstalled: boolean })[]; page: number; lastPage: number; total: number }> {
+  const url = new URL(`${activeSource.apiBase}/addons`);
+  url.searchParams.set("include", "versions");
+  // Página maior quando a interface vai esconder parte dela (filtro local), como
+  // na busca de mods: senão sobra pouca coisa depois de esconder.
+  url.searchParams.set("per_page", String(Math.min(50, Math.max(10, Math.floor(params.perPage ?? 20)))));
+  url.searchParams.set("page", String(Math.max(1, Math.floor(params.page ?? 1))));
+  const q = params.query?.trim();
+  if (q) url.searchParams.set("filter[name]", q.slice(0, 100));
+  // "Só dos meus mods" / addons de um mod: filtra pelo id do pai na própria API.
+  const filtroPais = (params.modIds ?? []).filter((n) => Number.isInteger(n) && n > 0).slice(0, 150);
+  if (params.modIds) {
+    if (filtroPais.length === 0) return { items: [], page: 1, lastPage: 1, total: 0 };
+    url.searchParams.set("filter[mod_id]", filtroPais.join(","));
+  }
+  const res = await forgeFetch(url.toString());
+  if (!res.ok) throw new Error(`${activeSource.label} responded HTTP ${res.status} listing addons.`);
+  const json: any = await lerJson(res, activeSource.label);
+  const addons = (Array.isArray(json?.data) ? json.data : []).map(lerAddon).filter((a: CatalogAddon | null): a is CatalogAddon => !!a);
+
+  // Nome do mod-pai: uma requisição pra página inteira.
+  const nomes = new Map<number, string>();
+  const ids = [...new Set(addons.map((a: CatalogAddon) => a.modId))];
+  if (ids.length > 0) {
+    try {
+      const u = new URL(`${activeSource.apiBase}/mods`);
+      u.searchParams.set("filter[id]", ids.join(","));
+      u.searchParams.set("fields", "id,name");
+      u.searchParams.set("per_page", "50");
+      const r = await forgeFetch(u.toString());
+      if (r.ok) {
+        const j: any = await lerJson(r, activeSource.label);
+        for (const m of Array.isArray(j?.data) ? j.data : []) {
+          if (Number.isInteger(Number(m?.id)) && typeof m?.name === "string") nomes.set(Number(m.id), m.name);
+        }
+      }
+    } catch {
+      // sem o nome do pai, o card mostra só o addon
+    }
+  }
+
+  return {
+    items: addons.map((lido: CatalogAddon) => {
+      const a = anotarVersoesAddon(lido, pais[lido.modId]);
+      return {
+        ...a,
+        ...escolherVersaoAddon(a, pais[a.modId]),
+        parentName: nomes.get(a.modId),
+        parentInstalled: a.modId in pais
+      };
+    }),
+    page: Number(json?.meta?.current_page) || 1,
+    lastPage: Number(json?.meta?.last_page) || 1,
+    total: Number(json?.meta?.total) || addons.length
+  };
 }

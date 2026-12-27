@@ -1,10 +1,13 @@
 import { MOD_SOURCES, getSourceByKey } from "./sources";
 import { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, clipboard, net } from "electron";
-import { setHttpFetch } from "./http";
+import { setHttpFetch, httpFetch } from "./http";
+import { testConnections, resumoTexto } from "./connection";
+import { installAddonFromArchive, uninstallAddon, listInstalledAddons } from "./addons";
 import path from "path";
 import os from "os";
 import fs from "fs";
 import { iniciarExecutavel, estaRodando } from "./launch";
+import { checkInstallation, repairProblem, listQuarantine, restoreQuarantine, emptyQuarantine } from "./health";
 import { listProfiles, createProfile, renameProfile, deleteProfile, switchProfile, exportProfile, importProfile, storedActiveProfile } from "./profiles";
 import {
   previewTransfer,
@@ -40,12 +43,15 @@ import {
   setModSource,
   getModSource,
   pingModSourceDetailed,
-  checkSptCompatibility,
+  compatibilidadeComSpt,
+  escolhaAindaVale,
   checkForgeUpdates,
   getForgeSptVersions,
   searchForgeMods,
   getForgeCategories,
   criarTarefaDeDownload,
+  fetchAddonsForMods,
+  browseAddons,
   limparDownloadsInterrompidos,
   configureInstaller,
   findForgeDownloadForName,
@@ -63,6 +69,7 @@ import {
   loadCustomCategories,
   saveCustomCategories,
   configureDownloadCache,
+  configurarVersaoSptParaBuilds,
   getDownloadCache,
   sevenZipAvailable,
   findSptExecutable,
@@ -85,8 +92,10 @@ const store = new Store<InstanceConfig>({
     sptPath: null,
     serverRoot: null,
     sptVersionOverride: null,
+    sptVersionOverrideFor: null,
     forgeStatusCache: null,
     forgeCheckedAt: null,
+    forgeCacheKey: null,
     modSourceKey: null,
     downloadCacheGB: CACHE_DEFAULT_GB,
     maxDownloads: 1,
@@ -147,6 +156,48 @@ setHttpFetch(async (url, init) => {
 // Aplica a fonte salva antes de qualquer chamada de rede. Sem isto o app usaria
 // o padrão até a primeira troca, ignorando a escolha do usuário na sessão toda.
 setModSource(store.get("modSourceKey"));
+
+// A detecção lê o executável do servidor, e a versão é perguntada a cada
+// resposta da API: guarda o resultado por alguns segundos.
+let versaoSptMemo: { chave: string; valor: string | undefined; quando: number } | null = null;
+function versaoInstalada(): string | undefined {
+  const chave = store.get("sptPath");
+  if (!chave) return undefined;
+  if (versaoSptMemo && versaoSptMemo.chave === chave && Date.now() - versaoSptMemo.quando < 30_000) return versaoSptMemo.valor;
+  const valor = detectSptSemver(chave, getServerRoot() ?? undefined);
+  versaoSptMemo = { chave, valor, quando: Date.now() };
+  return valor;
+}
+
+/** A versão escolhida à mão. Descarta a escolha que ficou de um SPT que não está mais na pasta. */
+function versaoEscolhida(): string | null {
+  const escolhida = store.get("sptVersionOverride");
+  if (!escolhida || escolhaAindaVale(escolhida, store.get("sptVersionOverrideFor"), versaoInstalada())) return escolhida;
+  escolherVersao(null);
+  return null;
+}
+
+function escolherVersao(versao: string | null) {
+  const instalada = versaoInstalada();
+  // Escolher a própria versão instalada não é uma escolha: segue a detecção.
+  const escolha = versao && versao !== instalada ? versao : null;
+  store.set("sptVersionOverride", escolha);
+  store.set("sptVersionOverrideFor", escolha ? instalada ?? null : null);
+}
+
+/** Versão do SPT que o app usa pra tudo: a escolhida, senão a instalada. */
+function versaoDoSpt(): string | undefined {
+  return versaoEscolhida() ?? versaoInstalada();
+}
+
+/** "Tem atualização" depende da instância e da versão do SPT em que foi perguntado. */
+function chaveDasAtualizacoes(): string {
+  return `${store.get("sptPath")}|${versaoDoSpt()}`;
+}
+
+// Builds por versão do SPT (ver modManager.ts, aplicarBuilds): toda resposta da
+// fonte escolhe o arquivo da versão do SPT desta instância.
+configurarVersaoSptParaBuilds(versaoDoSpt);
 
 // sptPath (armazenado) é sempre a raiz de CLIENT. serverRoot é igual a sptPath na
 // grande maioria das instâncias; só é diferente quando a instalação é "dividida" (o
@@ -285,7 +336,7 @@ function ajustarRefererDasImagens() {
   }).filter((o): o is string => o !== null);
 
   session.defaultSession.webRequest.onBeforeSendHeaders(
-    { urls: ["https://files.sp-mod.com/*", "https://*.sp-mod.com/*", "https://files.forge-alt.katrinfoxvr.com/*"] },
+    { urls: ["https://files.sp-mod.com/*", "https://*.sp-mod.com/*"] },
     (details, callback) => {
       if (details.resourceType !== "image") return callback({ requestHeaders: details.requestHeaders });
       // Usa a origem da fonte que casa com o pedido; na dúvida, a primeira.
@@ -357,6 +408,10 @@ ipcMain.handle("select-spt-folder", async () => {
   }
   store.set("sptPath", resolved.instance.clientRoot);
   store.set("serverRoot", resolved.instance.serverRoot);
+  // Pasta escolhida de novo: a versão guardada era da anterior, e a detecção
+  // desta tem que ser lida agora, não a de alguns segundos atrás.
+  versaoSptMemo = null;
+  escolherVersao(null);
   return {
     success: true,
     path: resolved.instance.clientRoot,
@@ -377,10 +432,10 @@ ipcMain.handle("scan-mods", () => {
   // A compatibilidade é calculada aqui (e não no scan) porque depende da versão do SPT
   // ESCOLHIDA pelo usuário, que o backend só conhece pelo store. Fazer aqui evita
   // duplicar a lógica de comparação de versão no processo de interface.
-  const instanceVersion = store.get("sptVersionOverride") ?? detectSptSemver(sptPath, getServerRoot() ?? undefined);
+  const instanceVersion = versaoDoSpt();
   return scanMods(sptPath, getServerRoot()!).map((mod) => ({
     ...mod,
-    sptCompatibility: checkSptCompatibility(mod.sptVersion, instanceVersion ?? undefined)
+    ...compatibilidadeComSpt(mod, instanceVersion)
   }));
 });
 
@@ -434,7 +489,13 @@ ipcMain.handle("get-spt-semver", () => {
   return detectSptSemver(sptPath, getServerRoot() ?? undefined);
 });
 
-ipcMain.handle("get-spt-version-override", () => store.get("sptVersionOverride"));
+ipcMain.handle("get-spt-version-override", () => versaoEscolhida());
+
+// Testar conexão (issue #8): só lê, não muda nada.
+ipcMain.handle("test-connection", async () => {
+  const results = await testConnections(httpFetch);
+  return { results, report: resumoTexto(results) };
+});
 
 ipcMain.handle("get-mod-sources", () => ({
   sources: MOD_SOURCES.map(({ key, label, siteUrl }) => ({ key, label, siteUrl })),
@@ -452,26 +513,28 @@ ipcMain.handle("set-mod-source", async (_event, key: string) => {
   return { success: true, activeKey: source.key };
 });
 
-ipcMain.handle("set-spt-version-override", (_event, value: string) => {
-  store.set("sptVersionOverride", value || null);
+ipcMain.handle("set-spt-version-override", (_event, value: unknown) => {
+  escolherVersao(typeof value === "string" && value ? value : null);
 });
 
 ipcMain.handle("get-forge-spt-versions", () => getForgeSptVersions());
 
-ipcMain.handle("get-forge-cache", () => ({
-  statusCache: store.get("forgeStatusCache"),
-  checkedAt: store.get("forgeCheckedAt")
-}));
+ipcMain.handle("get-forge-cache", () => {
+  // Resultado de outra versão do SPT não vale: ofereceria o arquivo dela.
+  if (store.get("forgeCacheKey") !== chaveDasAtualizacoes()) return { statusCache: null, checkedAt: null };
+  return { statusCache: store.get("forgeStatusCache"), checkedAt: store.get("forgeCheckedAt") };
+});
 
 ipcMain.handle(
   "set-forge-cache",
   (_event, statusCache: { name: string; status: string; version?: string }[]) => {
     store.set("forgeStatusCache", statusCache as any);
     store.set("forgeCheckedAt", new Date().toISOString());
+    store.set("forgeCacheKey", chaveDasAtualizacoes());
   }
 );
 
-ipcMain.handle("check-forge-updates", async (_event, mods: { name: string; originalName: string; version?: string; guid?: string }[], sptVersion: string) => {
+ipcMain.handle("check-forge-updates", async (_event, mods: { name: string; originalName: string; version?: string; guid?: string; dllGuid?: string; type?: string }[], sptVersion: string) => {
   try {
     const result = await checkForgeUpdates(
       mods,
@@ -660,8 +723,7 @@ ipcMain.handle("fetch-mod-dependencies-batch", async (_event, chaves: string[]) 
       version: m.version,
       requiresGuids: m.requiresGuids
     }));
-    const sptVersion = store.get("sptVersionOverride") ?? detectSptSemver(sptPath, getServerRoot() ?? undefined);
-    return await fetchModDependenciesBatch(chaves, sptVersion ?? undefined, instalados);
+    return await fetchModDependenciesBatch(chaves, versaoDoSpt(), instalados);
   } catch {
     return {};
   }
@@ -677,8 +739,7 @@ ipcMain.handle("fetch-mod-dependencies", async (_event, modId: number | string, 
       version: m.version,
       requiresGuids: m.requiresGuids
     }));
-    const sptVersion = store.get("sptVersionOverride") ?? detectSptSemver(sptPath, getServerRoot() ?? undefined);
-    return await fetchModDependencies(modId, modVersion, sptVersion ?? undefined, instalados);
+    return await fetchModDependencies(modId, modVersion, versaoDoSpt(), instalados);
   } catch {
     // Falhar aqui não pode impedir a instalação: a checagem é auxílio, não pedágio.
     return [];
@@ -823,13 +884,21 @@ ipcMain.handle("toggle-mod", (_event, mod: ModInfo) => {
   const sptPath = store.get("sptPath");
   if (!sptPath) return { success: false, message: "No SPT instance configured." };
   // Mesmo cadeado das instalações: as duas coisas gravam o registro.
-  return filaDownloads.exclusive(() => toggleMod(sptPath, getServerRoot()!, mod));
+  // Erro inesperado vira resposta, nunca exceção: uma exceção aqui parava as
+  // ações em massa no meio e deixava a interface travada.
+  return filaDownloads.exclusive(() => toggleMod(sptPath, getServerRoot()!, mod)).catch((err: unknown) => ({
+    success: false,
+    message: `Error toggling the mod: ${err instanceof Error ? err.message : String(err)}`
+  }));
 });
 
 ipcMain.handle("uninstall-mod", (_event, mod: ModInfo) => {
   const sptPath = store.get("sptPath");
   if (!sptPath) return { success: false, message: "No SPT instance configured." };
-  return filaDownloads.exclusive(() => uninstallMod(sptPath, getServerRoot()!, mod));
+  return filaDownloads.exclusive(() => uninstallMod(sptPath, getServerRoot()!, mod)).catch((err: unknown) => ({
+    success: false,
+    message: `Error removing the mod: ${err instanceof Error ? err.message : String(err)}`
+  }));
 });
 
 ipcMain.handle("rename-mod", (_event, modId: string, alias: string) => {
@@ -887,7 +956,7 @@ ipcMain.handle("launch-spt", async (_event, alvo: unknown) => {
     return { success: false, message: alvo === "server" ? "The server is already running." : "The launcher is already running." };
   }
   try {
-    await iniciarExecutavel(exe);
+    await iniciarExecutavel(exe, { console: alvo === "server" });
     return { success: true, message: alvo === "server" ? "Starting the SPT server..." : "Starting the SPT launcher..." };
   } catch (err) {
     return { success: false, message: `Couldn't start ${path.basename(exe)}: ${err instanceof Error ? err.message : String(err)}` };
@@ -999,6 +1068,139 @@ ipcMain.handle("switch-profile", async (_event, id: unknown) => {
   }
   // Mesmo cadeado das instalações: trocar no meio de uma instalação misturaria os dois.
   return filaDownloads.exclusive(() => switchProfile(sptPath, getServerRoot()!, id));
+});
+
+// --- IPC: verificar e reparar a instalação (ver health.ts) ---
+// A interface recebe o problema SEM as ações (caminhos de origem/destino): elas
+// são recalculadas no reparo, a partir do id.
+ipcMain.handle("check-installation", (_event, rapida: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return [];
+  try {
+    return checkInstallation(sptPath, getServerRoot()!, { rapida: rapida === true }).map(({ acoes, ...p }) => ({
+      ...p,
+      hasFix: !!acoes?.length
+    }));
+  } catch {
+    return [];
+  }
+});
+
+ipcMain.handle("repair-problems", async (_event, ids: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || !Array.isArray(ids)) return { success: false, done: 0, failed: 0, error: "No SPT instance configured." };
+  // Mexer em pasta de mod com o jogo ou o servidor abertos falha pela metade.
+  if (await jogoOuServidorAbertos()) {
+    return { success: false, done: 0, failed: ids.length, error: "Close the game and the SPT server before repairing the installation." };
+  }
+  return filaDownloads.exclusive(() => {
+    let done = 0;
+    let failed = 0;
+    let error: string | undefined;
+    for (const id of ids) {
+      if (typeof id !== "string" || id.length > 600) continue;
+      const r = repairProblem(sptPath, getServerRoot()!, id);
+      if (r.success) done++;
+      else {
+        failed++;
+        error ??= r.error;
+      }
+    }
+    return { success: failed === 0, done, failed, error };
+  });
+});
+
+// ---- Addons ----
+ipcMain.handle("fetch-addons", async (_event, pais: unknown) => {
+  const sptPath = store.get("sptPath");
+  const installed = sptPath ? listInstalledAddons(sptPath) : [];
+  if (!pais || typeof pais !== "object") return { success: true, addons: [], installed };
+  const limpo: Record<number, string | undefined> = {};
+  for (const [k, v] of Object.entries(pais as Record<string, unknown>).slice(0, 2000)) {
+    const id = Number(k);
+    if (Number.isInteger(id) && id > 0) limpo[id] = typeof v === "string" ? v.slice(0, 40) : undefined;
+  }
+  try {
+    return { success: true, addons: await fetchAddonsForMods(limpo), installed };
+  } catch (err) {
+    return { success: false, addons: [], installed, message: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle("browse-addons", async (_event, params: unknown, pais: unknown) => {
+  const p = (params ?? {}) as { query?: unknown; page?: unknown; modIds?: unknown; perPage?: unknown };
+  const modIds = Array.isArray(p.modIds) ? p.modIds.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 150) : undefined;
+  const limpo: Record<number, string | undefined> = {};
+  if (pais && typeof pais === "object") {
+    for (const [k, v] of Object.entries(pais as Record<string, unknown>).slice(0, 2000)) {
+      const id = Number(k);
+      if (Number.isInteger(id) && id > 0) limpo[id] = typeof v === "string" ? v.slice(0, 40) : undefined;
+    }
+  }
+  try {
+    const r = await browseAddons({ query: typeof p.query === "string" ? p.query : undefined, page: Number(p.page) || 1, modIds, perPage: Number(p.perPage) || undefined }, limpo);
+    return { success: true, ...r };
+  } catch (err) {
+    return { success: false, items: [], page: 1, lastPage: 1, total: 0, message: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle("list-installed-addons", () => {
+  const sptPath = store.get("sptPath");
+  return sptPath ? listInstalledAddons(sptPath) : [];
+});
+
+ipcMain.handle("install-addon", async (_event, info: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return semInstancia();
+  const i = info as { addonId?: unknown; name?: unknown; version?: unknown; link?: unknown; modId?: unknown } | null;
+  if (!i || !Number.isInteger(i.addonId) || typeof i.name !== "string" || typeof i.version !== "string" || typeof i.link !== "string") {
+    return { success: false, message: "Invalid addon." };
+  }
+  // O link vem da interface: só baixa do site da fonte ativa (ele redireciona pro arquivo).
+  if (!i.link.startsWith(getModSource().siteUrl)) return { success: false, message: "Address is outside the active source." };
+  const dados = {
+    addonId: i.addonId as number,
+    name: i.name.slice(0, 200),
+    version: i.version.slice(0, 40),
+    modId: Number.isInteger(i.modId) ? (i.modId as number) : undefined
+  };
+  const serverRoot = getServerRoot()!;
+  return filaDownloads.exclusive(async () => {
+    const tarefa = criarTarefaDeDownload(sptPath, serverRoot, i.link as string, `addon-${dados.addonId}`, { version: dados.version }, (arquivo) =>
+      installAddonFromArchive(sptPath, serverRoot, arquivo, dados)
+    );
+    try {
+      await tarefa.download(AbortSignal.timeout(10 * 60 * 1000), () => {});
+    } catch (err) {
+      tarefa.discard();
+      return { success: false, message: `Couldn't download addon "${dados.name}": ${err instanceof Error ? err.message : String(err)}` };
+    }
+    return tarefa.install();
+  });
+});
+
+ipcMain.handle("uninstall-addon", (_event, addonId: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || !Number.isInteger(addonId)) return { success: false, message: "Invalid addon." };
+  return filaDownloads.exclusive(() => uninstallAddon(sptPath, getServerRoot()!, addonId as number));
+});
+
+ipcMain.handle("list-quarantine", () => {
+  const sptPath = store.get("sptPath");
+  return sptPath ? listQuarantine(sptPath) : [];
+});
+
+ipcMain.handle("restore-quarantine", (_event, id: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath || typeof id !== "string") return { success: false, message: "No SPT instance configured." };
+  return filaDownloads.exclusive(() => restoreQuarantine(sptPath, id));
+});
+
+ipcMain.handle("empty-quarantine", (_event, id: unknown) => {
+  const sptPath = store.get("sptPath");
+  if (!sptPath) return { success: false, removed: 0 };
+  return filaDownloads.exclusive(() => emptyQuarantine(sptPath, typeof id === "string" ? id : undefined));
 });
 
 ipcMain.handle("export-profile", async () => {

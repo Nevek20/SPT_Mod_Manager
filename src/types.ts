@@ -36,18 +36,108 @@ export interface ModInfo {
   manifestOnly?: boolean;
   sptVersion?: string; // restrição de versão do SPT declarada pelo mod (lida da DLL)
   sptCompatibility?: "compatible" | "incompatible" | "unknown"; // declarada x versão da instância
+  /** Mod de client feito pra outro SPT: o jogo pula ele, ou nem abre. */
+  clientSptEffect?: "ignored" | "game-exits";
   packageId?: string; // partes instaladas do mesmo arquivo compartilham esse id
   packageSiblings?: { id: string; type: ModType }[]; // outras partes, quando o pacote é inferido
   guid?: string; // GUID declarado pelo mod (SPT 4.0) — casamento exato com a Forge
+  /** GUID que o próprio DLL declara; o de cima pode ter vindo do registro. */
+  dllGuid?: string;
+  /** GUIDs que este mod exige, lidos do DLL (só os obrigatórios). */
+  requiresGuids?: string[];
   linkedModName?: string;
   forgeName?: string; // nome publicado na Forge, gravado no registro na instalação
   /** Página deste mod na fonte ativa, quando o app conhece o id dele lá. */
   /** Id deste mod na fonte ativa, quando o app o conhece. Abre a página dele. */
   forgeModId?: number;
+  /** O mesmo mod existe na pasta ativa E na desativada. */
+  duplicateOnDisk?: boolean;
   /** Vínculo com a página do catálogo escolhido à mão. */
   forgeLinkManual?: boolean;
   /** Versão informada à mão no vínculo. */
   versionManual?: boolean;
+}
+
+/** Problema achado pela verificação da instalação (electron/health.ts). */
+export interface HealthProblem {
+  id: string;
+  kind:
+    | "client-in-server-folder"
+    | "server-in-client-folder"
+    | "nested-too-deep"
+    | "ghost-user-mods"
+    | "duplicate-folders"
+    | "duplicate-guid"
+    | "spt-core-mismatch"
+    | "client-game-exits"
+    | "client-ignored"
+    | "leftover-temp"
+    | "empty-patcher";
+  severity: "error" | "warning" | "info";
+  params: Record<string, string>;
+  paths: string[];
+  hasFix: boolean;
+}
+
+/** Espelha electron/modManager.ts (CatalogAddon). */
+export interface CatalogAddonVersion {
+  id: number;
+  version: string;
+  link: string;
+  constraint?: string;
+  size?: number;
+  /** Serve na versão instalada do mod-pai? undefined = não dá pra saber. */
+  fits?: boolean;
+}
+
+export interface CatalogAddon {
+  id: number;
+  name: string;
+  teaser?: string;
+  thumbnail?: string;
+  detailUrl?: string;
+  modId: number;
+  detached: boolean;
+  downloads?: number;
+  author?: string;
+  versions: CatalogAddonVersion[];
+  recommended?: CatalogAddonVersion;
+  fitsParent?: boolean;
+}
+
+/** Addon na aba Addons da busca: com o nome do mod-pai e se ele está instalado. */
+export type BrowseAddon = CatalogAddon & { parentName?: string; parentInstalled: boolean };
+
+/** Espelha electron/addons.ts. */
+export interface InstalledAddon {
+  addonId: number;
+  name: string;
+  version: string;
+  modId?: number;
+  installedAt: string;
+  files: { side: "client" | "server"; rel: string; backup?: string }[];
+}
+
+/** Espelha electron/connection.ts. */
+export interface ConnectionResult {
+  id: string;
+  sourceKey?: string;
+  label: string;
+  host: string;
+  ok: boolean;
+  ms: number;
+  status?: number;
+  error?: string;
+  problem?: "dns" | "reset" | "refused" | "cert" | "timeout" | "http" | "other";
+}
+
+export interface QuarantineItem {
+  id: string;
+  name: string;
+  original: string;
+  originalRel: string;
+  motivo: string;
+  quando: string;
 }
 
 /** Perfil de mods, como a lista do seletor mostra. */
@@ -156,6 +246,8 @@ export interface ForgeUpdateCheckResult {
   infoOnly: ForgeUpdateItem[];
   unmatched: string[];
   skippedByBudget?: string[];
+  /** Pastas do mesmo tipo apontando pro mesmo mod: ficam fora da comparação. */
+  duplicates?: { guid: string; mods: { name: string; version?: string }[] }[];
 }
 
 export interface ForgeSptVersion {
@@ -345,7 +437,7 @@ export interface ModManagerAPI {
   getForgeCache: () => Promise<{ statusCache: ForgeStatusCacheEntry[] | null; checkedAt: string | null }>;
   setForgeCache: (statusCache: ForgeStatusCacheEntry[]) => Promise<void>;
   checkForgeUpdates: (
-    mods: { name: string; originalName: string; version?: string; guid?: string }[],
+    mods: { name: string; originalName: string; version?: string; guid?: string; dllGuid?: string; type?: string }[],
     sptVersion: string
   ) => Promise<{ success: boolean; result?: ForgeUpdateCheckResult; message?: string }>;
   searchForgeMods: (params: {
@@ -404,6 +496,36 @@ export interface ModManagerAPI {
   setHardwareAcceleration: (ligada: boolean) => Promise<{ success: boolean }>;
   ackGpuNotice: () => Promise<void>;
   relaunchApp: () => Promise<{ success: boolean; message?: string }>;
+  /** Verificação da instalação: rápida = só o que dá pra ver listando pastas. */
+  checkInstallation: (rapida: boolean) => Promise<HealthProblem[]>;
+  repairProblems: (ids: string[]) => Promise<{ success: boolean; done: number; failed: number; error?: string }>;
+  testConnection: () => Promise<{ results: ConnectionResult[]; report: string }>;
+  fetchAddons: (
+    pais: Record<number, string | undefined>
+  ) => Promise<{ success: boolean; addons: CatalogAddon[]; installed: InstalledAddon[]; message?: string }>;
+  listInstalledAddons: () => Promise<InstalledAddon[]>;
+  browseAddons: (
+    params: { query?: string; page?: number; modIds?: number[]; perPage?: number },
+    pais: Record<number, string | undefined>
+  ) => Promise<{
+    success: boolean;
+    items: (CatalogAddon & { parentName?: string; parentInstalled: boolean })[];
+    page: number;
+    lastPage: number;
+    total: number;
+    message?: string;
+  }>;
+  installAddon: (info: {
+    addonId: number;
+    name: string;
+    version: string;
+    link: string;
+    modId?: number;
+  }) => Promise<{ success: boolean; message: string; needsManual?: boolean }>;
+  uninstallAddon: (addonId: number) => Promise<{ success: boolean; message: string }>;
+  listQuarantine: () => Promise<QuarantineItem[]>;
+  restoreQuarantine: (id: string) => Promise<{ success: boolean; message: string }>;
+  emptyQuarantine: (id?: string) => Promise<{ success: boolean; removed: number }>;
   /** Quais executáveis existem nesta instância. */
   getLaunchTargets: () => Promise<{ server: boolean; launcher: boolean }>;
   launchSpt: (alvo: "server" | "launcher") => Promise<{ success: boolean; message: string }>;

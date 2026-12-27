@@ -30,14 +30,10 @@ export const MOD_SOURCES: ModSource[] = [
     apiBase: "https://sp-mod.com/api/v0",
     siteUrl: "https://sp-mod.com/",
     modManagerPage: "https://sp-mod.com/mod/2851/spt-mod-manager"
-  },
-  {
-    key: "forge-alt",
-    label: "Forge Alt (community)",
-    apiBase: "https://forge-alt.katrinfoxvr.com/api/v0",
-    siteUrl: "https://forge-alt.katrinfoxvr.com/",
-    modManagerPage: "https://forge-alt.katrinfoxvr.com/mods/spt-mod-manager"
   }
+  // A Forge Alt (forge-alt.katrinfoxvr.com) saiu da lista na 0.9.0: o espelho
+  // saiu do ar. Quem estava nela cai no sp-mod pelo getSourceByKey, e os ids
+  // gravados por ela continuam valendo (ver LEGACY_ID_SOURCES em modManager.ts).
 ];
 
 export const DEFAULT_SOURCE_KEY = "sp-mod";

@@ -26,7 +26,9 @@ Install, update, enable, disable and remove mods without digging through folders
 
 The app can also check for new versions of itself, so you don't have to come back here.
 
-**Requirements:** Windows 10 or 11 (x64) and an existing SPT install. Linux and macOS aren't officially supported yet.
+**Linux:** grab `SPT-Mod-Manager-x.x.x-linux-x86_64.AppImage` (make it executable and run it) or the `.tar.gz` from the same release. The app works with the native Linux build of SPT (`SPT.Server.Linux` / `SPT.Launcher.Linux`, the server opens in a terminal) and with SPT running entirely through Proton/Wine (point it at the folder inside the prefix; `.exe` files are started with `wine`).
+
+**Requirements:** Windows 10 or 11 (x64) or Linux (x64), and an existing SPT install, up to SPT 5.0. macOS isn't supported.
 
 ---
 
@@ -49,12 +51,20 @@ The app can also check for new versions of itself, so you don't have to come bac
 
 ### Updates
 - **Check for updates** compares every installed mod against the source, with a status chip on each row: update available, blocked, incompatible with your SPT version.
+- Mods built for another SPT version are marked with what they actually cause, and listed in a warning at the top: one server mod like that keeps the SPT server from loading any server mod, and a client mod either stops the game from opening ("Outdated Mods", since SPT 4.1.3) or is skipped without a word (SPT 4 client mods on SPT 5, and the other way round).
 - **Update all** installs everything in dependency order. When mod A needs the new version of mod B, B goes first.
 - Updating keeps what you had: a disabled mod stays disabled, and if the new version renamed its folder, the old one is removed instead of left behind to load twice.
 - **Link to mod page** (in a mod's ⋮ menu) tells the app which catalogue mod a folder is, for mods it can't find by name. You can also type the installed version, for mods that don't declare one, so the update check can compare it.
 
+### Addons
+- The Browse window has an **Addons** tab next to Mods, laid out like the Mods tab: search every addon on sp-mod.com (presets, extra maps, translations) or only the ones for your mods, hide the ones you have or the ones that don't fit, and pick the version in each card. Mods with addons get a **+N addons** chip on their row that opens that tab filtered to them. An addon whose mod isn't installed offers to open the mod's page instead.
+- Each addon version says which versions of its mod it works with; the app picks the one that fits yours and warns when none does.
+- Addons install inside their mod's folder (into the disabled folder if the mod is disabled) without touching the mod's own entry. Removing an addon puts back any mod file it had replaced.
+- Addons that are just a loose file with no folder layout open their page, since the instructions there say where the file goes.
+
 ### Organize
 - Enable and disable without deleting anything.
+- The header buttons, search and filters stay at the top while you scroll a long list.
 - A tree view groups multi-part mods under one row, with filters by type, status, origin and Fika compatibility, and sorting by name, type, status, origin or install date.
 - **⟳** (or F5) re-reads the SPT folder, so mods added or removed by hand show up without restarting the app.
 - Start the SPT server and launcher from the header.
@@ -76,10 +86,16 @@ The app can also check for new versions of itself, so you don't have to come bac
 - **Copy** is separate from the list: **configs** and **SPT saves** overwrite from the other folder (same SPT line only); **keybinds** merge `Control.ini` by action name and work across lines. Copying is blocked while the game or the SPT server is running. Switching profiles is blocked while transfer installs are still downloading.
 
 ### Safety
-- SPT's own files (like `spt-core.dll`) are never listed or touched as if they were mods, and a mod that ships its own copy can't overwrite yours.
+- SPT's own files (like `spt-core.dll`, or the `sptushonka` folder on SPT 5) are never listed or touched as if they were mods, and a mod that ships its own copy can't overwrite yours.
 - Archive entries are checked before extraction, so nothing can write outside the SPT folder.
 - Every install is verified file by file before reporting success.
 - Conflict check: flags duplicate DLLs across client mods and server mods declaring the same name.
+- Disabling or removing a mod that others need (a library like WTT-ContentBackport) asks first and names who needs it.
+
+### Check installation
+- A quick check runs every time the app opens and lights a small chip in the summary bar only when something is actually wrong.
+- **Check installation** runs the full check: server mods in a folder SPT doesn't read, mods packed one folder too deep, client mods in the server folder (and the other way round), the same mod active and disabled at once, the same mod ID installed twice with different versions, SPT client and server on different versions, client mods built for another SPT version (the same check the game does when it opens), prepatcher folders left empty by a removed mod (they stop the SPT server from starting), and leftovers from interrupted installs.
+- Problems the app can solve have a **Fix** button (or **Fix all**). Nothing is changed until you click it, and nothing is deleted: whatever gets moved aside goes to a quarantine folder (`user/spt-mod-manager/quarantine/`) and can be restored from the same panel.
 
 ### Languages
 English, Português, 中文, Русский, Français, 日本語 and Deutsch, picked from your system language on first launch.
@@ -98,6 +114,8 @@ When something fails, the error has a **Details** button. It opens a box with:
 - **Copy error**: the error plus the app version, SPT version and Windows version, which is exactly what's needed to look into it. Your Windows username is removed from any path.
 - **Open a GitHub issue**: opens a new issue with all of that already filled in.
 
+If downloads fail with a network error, **Settings → Test connection** tries every host the app downloads from (sp-mod.com and GitHub) and shows the real error for each one (DNS, connection reset, certificate, timeout), with what usually causes it. **Copy result** puts it in a format ready to paste in a report.
+
 You can also post it in the comments on the [sp-mod.com page](https://sp-mod.com/mod/2851/spt-mod-manager).
 
 ---
@@ -113,18 +131,18 @@ You can also post it in the comments on the [sp-mod.com page](https://sp-mod.com
 | Disabled client mods | `<SPT>/BepInEx/plugins.disabled/` |
 
 ### Mod sources
-The catalogue comes from [sp-mod.com](https://sp-mod.com) by default, with [Forge Alt](https://forge-alt.katrinfoxvr.com) as a second option. Both use the same API and the same mod IDs, so switching between them doesn't lose anything. The app is read-only toward them and needs no account or API key.
+The catalogue comes from [sp-mod.com](https://sp-mod.com). The app is read-only toward it and needs no account or API key. Forge Alt was a second option until 0.8.x; it went offline, so it was removed, and mods installed through it stay linked to sp-mod.com (both used the same mod IDs).
 
 ### Recognizing installed mods
-SPT 4.x mods declare an ID (`com.author.mod`), a version and their dependencies inside their DLL, and the app reads them from there. That ID is what links a mod on disk to the catalogue, and most mods are resolved in a single batched request. Mods without one fall back to name matching, and every hit is double-checked, because a wrong match is worse than none. Once found, the catalogue ID is cached, so later checks take seconds.
+SPT 4.x and 5.x mods declare an ID (`com.author.mod`), a version and their dependencies inside their DLL, and the app reads them from there. That ID is what links a mod on disk to the catalogue, and most mods are resolved in a single batched request. Mods without one fall back to name matching, and every hit is double-checked, because a wrong match is worse than none. Once found, the catalogue ID is cached, so later checks take seconds.
 
 For mods installed through the app, the version the source reported at install time wins over the one in the DLL: some authors forget to bump the number inside the DLL, which would otherwise show an update forever.
 
 ### Load order
-SPT 4.x mods handle their own load order, so the app doesn't rename folders or force any order. Older folders with a numeric prefix (`01_modname`) are still read and sorted correctly.
+SPT 4.x and 5.x mods handle their own load order, so the app doesn't rename folders or force any order. Older folders with a numeric prefix (`01_modname`) are still read and sorted correctly.
 
 ### Files the app keeps in your SPT folder
-All of them live in `<SPT server folder>/user/spt-mod-manager/` (on SPT 4.1, that's `SPT_Runtime/user/spt-mod-manager/`), so the root of your SPT folder stays clean. Versions up to 0.7.0 kept them in the root as `.spt-mod-manager-*.json`; they're moved automatically the first time 0.7.1 opens the instance.
+All of them live in `<SPT server folder>/user/spt-mod-manager/` (on SPT 4.1 and later, that's `SPT_Runtime/user/spt-mod-manager/`), so the root of your SPT folder stays clean. Versions up to 0.7.0 kept them in the root as `.spt-mod-manager-*.json`; they're moved automatically the first time 0.7.1 opens the instance.
 - `registry.json`: which mods the app installed, and what the source said about them
 - `aliases.json`: your custom display names
 - `manifest.json`: loose files a mod brought along outside its own folder, so they're removed with it
@@ -132,6 +150,8 @@ All of them live in `<SPT server folder>/user/spt-mod-manager/` (on SPT 4.1, tha
 - `categories.json`: your custom categories and the cached catalogue categories
 - `profiles.json`: your mod profiles
 - `pending-transfer.json`: the waiting queue from a transfer, per mod profile
+- `addons.json` and `addon-backups/`: installed addons, their files, and the mod files they replaced
+- `quarantine/`: whatever **Check installation** moved aside, until you restore or delete it
 
 ---
 
@@ -143,7 +163,8 @@ All of them live in `<SPT server folder>/user/spt-mod-manager/` (on SPT 4.1, tha
 - **Mods that aren't on the catalogue** can be installed and managed, but can't be checked for updates.
 - **Transfer does not copy packages across SPT lines.** A 3.11 mod on a 4.0 install is a catalogue download or a waiting row, not a file copy.
 - **Waiting is not checked on launch.** You press **Check now** when you want another look.
-- **Windows only**, for now.
+- **No macOS build.** Windows and Linux only.
+- **Linux is newer and less tested** than Windows. If something misbehaves there, the error report includes the system, so please send it.
 
 ---
 
@@ -157,7 +178,8 @@ cd SPT_Mod_Manager
 npm install
 npm run electron:dev     # build and open the app
 npm test                 # run the test suite
-npm run electron:build   # build the Windows installer into release/
+npm run electron:build   # build for the current OS into release/ (installer on Windows)
+npm run electron:build:linux   # AppImage + tar.gz (needs Linux or macOS; releases get them from .github/workflows/linux-build.yml)
 ```
 
 `npm run dev` opens only the UI in a browser, which is handy for CSS work, but nothing that needs the backend will work there.
@@ -168,16 +190,21 @@ electron/
   main.ts          window, IPC handlers, settings
   preload.ts       exposes window.modManagerAPI to the UI
   modManager.ts    everything that touches disk or the network
-  sources.ts       mod sources (sp-mod.com, Forge Alt)
+  sources.ts       mod sources (sp-mod.com)
   http.ts          network requests (Chromium network stack, with Node fallback)
-  launch.ts        starts the SPT server and launcher
+  launch.ts        starts the SPT server and launcher (cmd start on Windows, terminal/wine on Linux)
+  health.ts        installation check, fixes and quarantine
+  addons.ts        addon install/removal inside the parent mod's folder
+  connection.ts    the "Test connection" diagnostics
   profiles.ts      mod profiles (switch, export, import)
   transfer.ts      transfer the active mod list between SPT installs
   modStem.ts       name stem and port matching for waiting items
   peVersion.ts     reads the SPT version from SPT.Server.exe
+  dotnet.ts        reads a mod's ID, version, dependencies and SPT version out of its DLL
 src/
   App.tsx          the UI
   modTree.ts       groups mod parts into the tree view
+  dependents.ts    who still needs a mod you're about to disable or remove
   theme.ts         themes, accent color and colorblind mode
   i18n.ts          the 7 dictionaries
   reportError.ts   builds the error report
@@ -186,7 +213,7 @@ scripts/           one-off investigation scripts
 ```
 
 ### Tests
-Each file in `tests/` covers one area and most of them work on real temporary folders. `npm version` runs the whole suite first and refuses to bump if anything fails.
+Each file in `tests/` covers one area and most of them work on real temporary folders. The small mod DLLs in `tests/fixtures/` are compiled from the `.cs` files next to them (`gera.sh`). `npm version` runs the whole suite first and refuses to bump if anything fails.
 
 ---
 

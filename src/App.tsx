@@ -1,6 +1,6 @@
-import { useEffect, useState, useCallback, useMemo, useRef, Fragment, createContext, useContext, type DragEvent, type ReactNode, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef, Fragment, createContext, useContext, type DragEvent, type ReactNode, type MouseEvent as ReactMouseEvent, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { buildModTree, type ModTreeNode } from "./modTree";
+import { buildModTree, efeitoDeOutroSpt, selosDeOutroSpt, type EfeitoDeOutroSpt, type ModTreeNode } from "./modTree";
 import type { ModSourceInfo } from "./types";
 import {
   ModInfo,
@@ -28,13 +28,21 @@ import {
   newCategoryId,
   forgeIdOf
 } from "./modCategories";
+import { dependentesAfetados } from "./dependents";
 import type {
   CustomCategories,
   ModProfileSummary,
   PendingTransferItem,
   ProfileSwitchResult,
   TransferPreview,
-  TransferPreviewRow
+  TransferPreviewRow,
+  HealthProblem,
+  QuarantineItem,
+  ConnectionResult,
+  CatalogAddon,
+  CatalogAddonVersion,
+  InstalledAddon,
+  BrowseAddon
 } from "./types";
 import { CompatFilter, sptConstraintFor, minorLabel } from "./browseFilters";
 import {
@@ -506,27 +514,49 @@ function formatEta(segundos: number): string {
 }
 
 function selectionKey(mod: ModInfo): string {
-  return `${mod.type}:${mod.id}`;
+  // O estado só entra na chave quando o mesmo mod está nas duas pastas: aí as
+  // duas cópias precisam ser selecionáveis separadamente (selecionar a
+  // desativada selecionava as duas, e "Remover" apagava a ativa junto).
+  // Fora disso a chave não muda ao ativar/desativar.
+  return `${mod.type}:${mod.id}${mod.duplicateOnDisk ? (mod.enabled ? ":on" : ":off") : ""}`;
 }
 
 function ToastStack({
   toasts,
   detalhesLabel,
-  onDetalhes
+  fecharLabel,
+  onDetalhes,
+  onFechar
 }: {
   toasts: Toast[];
   detalhesLabel: string;
+  fecharLabel: string;
   onDetalhes: (toast: Toast) => void;
+  onFechar: (toast: Toast) => void;
 }) {
   if (toasts.length === 0) return null;
+  // Canto inferior esquerdo e some com um clique (pedido do urmom2221): no
+  // superior direito o aviso cobria os botões do cabeçalho até sumir sozinho.
   return (
     <div className="toast-stack">
       {toasts.map((t) => (
-        <div key={t.id} className={`toast ${t.ok ? "toast-ok" : "toast-error"}`}>
+        <div
+          key={t.id}
+          className={`toast ${t.ok ? "toast-ok" : "toast-error"}`}
+          role="status"
+          title={fecharLabel}
+          onClick={() => onFechar(t)}
+        >
           {t.ok ? "✔ " : "❌ "}
           {t.text}
           {!t.ok && relatavel(t.raw) && (
-            <button className="toast-details" onClick={() => onDetalhes(t)}>
+            <button
+              className="toast-details"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDetalhes(t);
+              }}
+            >
               {detalhesLabel}
             </button>
           )}
@@ -680,9 +710,37 @@ export default function App() {
   const [maxDownloadsSel, setMaxDownloadsSel] = useState<number | null>(null);
   const [limpandoCache, setLimpandoCache] = useState(false);
 
+  // Testar conexão (issue #8): mostra, por host, se respondeu e o erro de verdade.
+  const [conexao, setConexao] = useState<{ results: ConnectionResult[]; report: string } | null>(null);
+  const [testandoConexao, setTestandoConexao] = useState(false);
+  const [conexaoCopiada, setConexaoCopiada] = useState(false);
+
+  async function testarConexao() {
+    setTestandoConexao(true);
+    setConexaoCopiada(false);
+    try {
+      setConexao(await window.modManagerAPI.testConnection());
+    } finally {
+      setTestandoConexao(false);
+    }
+  }
+
+  async function copiarConexao() {
+    if (!conexao) return;
+    const diag = await window.modManagerAPI.getDiagnostics();
+    const texto = `SPT Mod Manager ${diag.appVersion} | ${diag.os}\n\`\`\`\n${conexao.report}\n\`\`\``;
+    try {
+      await navigator.clipboard.writeText(texto);
+      setConexaoCopiada(true);
+    } catch {
+      setConexaoCopiada(false);
+    }
+  }
+
   async function abrirConfig() {
     setConfigAberta(true);
     setChecagemApp("idle");
+    setConexao(null);
     const [diag, semver, cache, simultaneos] = await Promise.all([
       window.modManagerAPI.getDiagnostics(),
       window.modManagerAPI.getSptSemver().catch(() => undefined),
@@ -1011,7 +1069,8 @@ export default function App() {
       () => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
       },
-      !ok && relatavel(raw) ? 12000 : 4000
+      // Sucesso é só confirmação: 3s bastam (e um clique fecha antes).
+      !ok && relatavel(raw) ? 12000 : ok ? 3000 : 5000
     );
   }, []);
 
@@ -1455,6 +1514,7 @@ export default function App() {
           setPerfis(p);
           void window.modManagerAPI.listPending(p.active).then(setPending);
         });
+        void checagemRapida();
         setSptVersion(await window.modManagerAPI.getSptVersion());
         // A escolha do usuário vem PRIMEIRO. A detecção é palpite bom, mas quem
         // roda 4.0.13 de propósito (mais mods disponíveis) precisa que a escolha
@@ -1510,16 +1570,16 @@ export default function App() {
       setIsSplitInstance(result.split ?? false);
       pushToast(tMsg(result.message) || t("toast.instanceConfigured"), true);
       refreshMods();
-      // Perfis e executáveis são da instância: os da anterior não valem aqui.
+      // Perfis, executáveis e a checagem são da instância: os da anterior não valem aqui.
       void carregarPerfis();
+      void checagemRapida();
+      setPainelSaude(false);
       window.modManagerAPI.getLaunchTargets().then(setLaunchTargets);
       setSptVersion(await window.modManagerAPI.getSptVersion());
-      // Instância NOVA: a escolha manual salva era da anterior, então é descartada
-      // aqui. Se ficasse guardada, o próximo boot a ressuscitaria por cima da
-      // detecção desta instalação — e aí a versão errada voltaria sozinha.
-      const semver = await window.modManagerAPI.getSptSemver();
-      window.modManagerAPI.setSptVersionOverride("");
-      setSptVersionInput(semver || "");
+      // Instância NOVA: a escolha manual e o resultado da última checagem eram da
+      // anterior. A escolha guardada o backend já descartou (select-spt-folder).
+      esquecerAtualizacoes();
+      setSptVersionInput((await window.modManagerAPI.getSptSemver()) || "");
       // Sem isso, o dropdown de versão do SPT ficava só com o placeholder na primeira
       // vez que alguém selecionava a pasta — só populava depois de fechar e reabrir o
       // app (quando o efeito de inicialização, que já buscava isso, finalmente rodava
@@ -1651,8 +1711,26 @@ export default function App() {
     }
   }
 
+  /**
+   * Texto do aviso "X precisa de Y" pra o que vai sair; "" se ninguém precisa.
+   * Uma linha por mod que sai, com até 2 nomes e "e mais N".
+   */
+  function avisoDependentes(saindo: ModInfo[]): string {
+    return dependentesAfetados(saindo, mods)
+      .map(({ alvo, dependentes }) => {
+        const quem = dependentes.slice(0, 2).join(", ") + (dependentes.length > 2 ? t("restore.andMore", { count: dependentes.length - 2 }) : "");
+        return t("depwarn.neededBy", { who: quem, target: alvo });
+      })
+      .join("\n");
+  }
+
   async function handleToggle(mod: ModInfo) {
+    if (mod.enabled) {
+      const aviso = avisoDependentes([mod]);
+      if (aviso && !(await confirmar(`${aviso}\n\n${t("depwarn.disableAnyway")}`))) return;
+    }
     setMutating(true);
+    try {
     const result = await window.modManagerAPI.toggleMod(mod);
     pushToast(tMsg(result.message), result.success, result.message);
     if (result.success) {
@@ -1669,13 +1747,17 @@ export default function App() {
         })
       );
     }
-    setMutating(false);
+    } finally {
+      setMutating(false);
+    }
   }
 
   async function handleUninstall(mod: ModInfo) {
-    const confirmed = await confirmar(t("toast.confirmRemove", { name: mod.name }));
+    const aviso = avisoDependentes([mod]);
+    const confirmed = await confirmar(aviso ? `${aviso}\n\n${t("toast.confirmRemove", { name: mod.name })}` : t("toast.confirmRemove", { name: mod.name }));
     if (!confirmed) return;
     setMutating(true);
+    try {
     const result = await window.modManagerAPI.uninstallMod(mod);
     pushToast(tMsg(result.message), result.success, result.message);
     if (result.success) {
@@ -1691,9 +1773,12 @@ export default function App() {
       // que foi clicada — sem re-escanear, a outra metade continuava na lista
       // depois de já ter saído do disco. O caminho em lote já fazia isto; o
       // individual não, e a diferença só aparecia em mod de duas partes.
-      if (mod.packageId || mod.packageSiblings?.length) await refreshMods();
+      if (mod.packageId || mod.packageSiblings?.length || mod.duplicateOnDisk) await refreshMods();
     }
-    setMutating(false);
+    } finally {
+      // Sempre: um erro no meio deixava todos os botões cinza até reabrir o app.
+      setMutating(false);
+    }
   }
 
   async function handleOpenFolder(mod: ModInfo) {
@@ -1816,6 +1901,227 @@ export default function App() {
     forgetForgeStatus(node.parts.map((p) => p.name));
     pushToast(t("toast.linkRemoved"), true);
     await refreshMods();
+  }
+
+  // ---- Topo fixo ao rolar (pedido do Tannheuser) ----
+  // O cabeçalho gruda no topo e a busca + filtros grudam logo abaixo dele. A
+  // altura do cabeçalho muda (botões quebram linha em janela estreita), então é
+  // medida e vira a variável --header-h que posiciona os filtros.
+  const cabecalhoRef = useRef<HTMLElement | null>(null);
+  const [alturaCabecalho, setAlturaCabecalho] = useState(0);
+  const [rolou, setRolou] = useState(false);
+  useEffect(() => {
+    const el = cabecalhoRef.current;
+    if (!el) return;
+    const medir = () => setAlturaCabecalho(el.getBoundingClientRect().height);
+    medir();
+    const ro = new ResizeObserver(medir);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+  useEffect(() => {
+    const aoRolar = () => setRolou(window.scrollY > 8);
+    aoRolar();
+    window.addEventListener("scroll", aoRolar, { passive: true });
+    return () => window.removeEventListener("scroll", aoRolar);
+  }, []);
+
+  // ---- Addons (ver electron/addons.ts) ----
+  // Buscados sozinhos quando o conjunto de mods do catálogo muda: uma requisição
+  // por lote de 40 mods. Falha aqui é silenciosa; addon é extra, não pode atrapalhar.
+  const [addonsCatalogo, setAddonsCatalogo] = useState<CatalogAddon[]>([]);
+  const [addonsInstalados, setAddonsInstalados] = useState<InstalledAddon[]>([]);
+  // Addons moram na janela de busca, numa aba própria (pedido do TioEmir na 0.9.0).
+  const [browseModo, setBrowseModo] = useState<"mods" | "addons">("mods");
+  const [addonBusca, setAddonBusca] = useState("");
+  const [addonsSoMeus, setAddonsSoMeus] = useState(false);
+  const [addonFiltroMod, setAddonFiltroMod] = useState<number | undefined>(undefined);
+  const [addonResultados, setAddonResultados] = useState<BrowseAddon[]>([]);
+  const [addonPagina, setAddonPagina] = useState(1);
+  const [addonUltima, setAddonUltima] = useState(1);
+  const [addonCarregando, setAddonCarregando] = useState(false);
+  const [addonErro, setAddonErro] = useState<string | null>(null);
+  // Mesmos filtros locais da aba Mods: esconder o que já tem, e só o que serve.
+  const [addonEsconderInstalados, setAddonEsconderInstalados] = useState(false);
+  const [addonSoQueServem, setAddonSoQueServem] = useState(false);
+  // Versão escolhida no seletor de cada card (padrão: a recomendada).
+  const [addonVersao, setAddonVersao] = useState<Map<number, number>>(new Map());
+  const [instalandoAddon, setInstalandoAddon] = useState<number | null>(null);
+  const chaveAddons = useRef("");
+
+  const paisDosAddons = useMemo(() => {
+    const pais: Record<number, string | undefined> = {};
+    for (const m of mods) if (m.forgeModId && !(m.duplicateOnDisk && !m.enabled)) pais[m.forgeModId] ??= m.version;
+    return pais;
+  }, [mods]);
+
+  useEffect(() => {
+    if (!activeSourceKey) return;
+    const chave = `${activeSourceKey}|${Object.entries(paisDosAddons).map(([k, v]) => `${k}@${v ?? ""}`).sort().join(",")}`;
+    if (chave === chaveAddons.current) return;
+    chaveAddons.current = chave;
+    if (Object.keys(paisDosAddons).length === 0) {
+      setAddonsCatalogo([]);
+      void window.modManagerAPI.listInstalledAddons().then((l) => setAddonsInstalados(Array.isArray(l) ? l : [])).catch(() => {});
+      return;
+    }
+    void window.modManagerAPI
+      .fetchAddons(paisDosAddons)
+      .then((r) => {
+        if (chaveAddons.current !== chave) return;
+        if (r?.success && Array.isArray(r.addons)) setAddonsCatalogo(r.addons);
+        if (Array.isArray(r?.installed)) setAddonsInstalados(r.installed);
+      })
+      .catch(() => {});
+  }, [paisDosAddons, activeSourceKey]);
+
+  const addonsPorMod = useMemo(() => {
+    const mapa = new Map<number, number>();
+    for (const a of addonsCatalogo) mapa.set(a.modId, (mapa.get(a.modId) ?? 0) + 1);
+    return mapa;
+  }, [addonsCatalogo]);
+
+  async function buscarAddons(
+    pagina: number,
+    opcoes: { soMeus?: boolean; modId?: number | null; query?: string; filtroLocal?: boolean } = {}
+  ) {
+    const soMeus = opcoes.soMeus ?? addonsSoMeus;
+    const modId = opcoes.modId === null ? undefined : opcoes.modId ?? addonFiltroMod;
+    const query = opcoes.query ?? addonBusca;
+    const modIds = modId !== undefined ? [modId] : soMeus ? Object.keys(paisDosAddons).map(Number) : undefined;
+    // Igual à aba Mods: com filtro que esconde parte da página, pede a página maior.
+    const filtroLocal = opcoes.filtroLocal ?? (addonEsconderInstalados || addonSoQueServem);
+    setAddonCarregando(true);
+    setAddonErro(null);
+    try {
+      const r = await window.modManagerAPI.browseAddons(
+        { query: query.trim() || undefined, page: pagina, modIds, perPage: filtroLocal ? 50 : undefined },
+        paisDosAddons
+      );
+      if (!r?.success) {
+        setAddonErro(tMsg(r?.message ?? ""));
+        setAddonResultados([]);
+        return;
+      }
+      setAddonResultados(r.items);
+      // Escolhas de versão eram da busca anterior (mesma regra da aba Mods).
+      setAddonVersao(new Map());
+      setAddonPagina(r.page);
+      setAddonUltima(r.lastPage);
+    } catch (err) {
+      setAddonErro(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAddonCarregando(false);
+    }
+  }
+
+  /** Abre a janela de busca na aba Addons: de um mod (selo da lista) ou dos seus mods (botão). */
+  function abrirAddons(modId?: number) {
+    setBrowseOpen(true);
+    setBrowseModo("addons");
+    setAddonFiltroMod(modId);
+    setAddonsSoMeus(modId === undefined);
+    setAddonBusca("");
+    void buscarAddons(1, { soMeus: modId === undefined, modId: modId ?? null, query: "" });
+  }
+
+  async function instalarAddon(a: CatalogAddon, escolhida?: CatalogAddonVersion) {
+    const v = escolhida ?? a.recommended;
+    if (!v || instalandoAddon !== null) return;
+    if (v.fits === false) {
+      const pai = mods.find((m) => m.forgeModId === a.modId);
+      const ok = await confirmar(
+        t("addons.confirmMismatch", { name: a.name, parent: pai?.forgeName ?? pai?.name ?? "?", version: pai?.version ?? "?", constraint: v.constraint ?? "?" })
+      );
+      if (!ok) return;
+    }
+    setInstalandoAddon(a.id);
+    try {
+      const r = await window.modManagerAPI.installAddon({ addonId: a.id, name: a.name, version: v.version, link: v.link, modId: a.modId });
+      pushToast(tMsg(r.message), r.success, r.success ? undefined : r.message);
+      if (r.needsManual && a.detailUrl) void window.modManagerAPI.openReleasePage(a.detailUrl);
+      const lista = await window.modManagerAPI.listInstalledAddons();
+      setAddonsInstalados(Array.isArray(lista) ? lista : []);
+    } finally {
+      setInstalandoAddon(null);
+    }
+  }
+
+  async function removerAddon(addonId: number, nome: string) {
+    if (!(await confirmar(t("addons.confirmRemove", { name: nome })))) return;
+    setInstalandoAddon(addonId);
+    try {
+      const r = await window.modManagerAPI.uninstallAddon(addonId);
+      pushToast(tMsg(r.message), r.success, r.success ? undefined : r.message);
+      const lista = await window.modManagerAPI.listInstalledAddons();
+      setAddonsInstalados(Array.isArray(lista) ? lista : []);
+    } finally {
+      setInstalandoAddon(null);
+    }
+  }
+
+  // ---- Verificar e reparar a instalação (ver electron/health.ts) ----
+  // A checagem rápida roda ao abrir e só acende um selo discreto no resumo; a
+  // completa (lê os DLLs) roda no botão. Consertar é sempre escolha da pessoa.
+  const [saude, setSaude] = useState<HealthProblem[] | null>(null);
+  const [painelSaude, setPainelSaude] = useState(false);
+  const [quarentena, setQuarentena] = useState<QuarantineItem[]>([]);
+  const [verificandoSaude, setVerificandoSaude] = useState(false);
+  const [consertando, setConsertando] = useState(false);
+
+  async function checagemRapida() {
+    try {
+      setSaude(await window.modManagerAPI.checkInstallation(true));
+    } catch {
+      setSaude(null);
+    }
+  }
+
+  async function verificarInstalacao() {
+    setVerificandoSaude(true);
+    try {
+      const [problemas, itens] = await Promise.all([
+        window.modManagerAPI.checkInstallation(false),
+        window.modManagerAPI.listQuarantine()
+      ]);
+      setSaude(problemas);
+      setQuarentena(itens);
+      setPainelSaude(true);
+    } finally {
+      setVerificandoSaude(false);
+    }
+  }
+
+  async function corrigirProblemas(ids: string[]) {
+    if (ids.length === 0 || consertando) return;
+    setConsertando(true);
+    try {
+      const r = await window.modManagerAPI.repairProblems(ids);
+      pushToast(
+        r.success ? t("health.fixed", { count: r.done }) : t("health.fixedPartial", { done: r.done, failed: r.failed }) + (r.error ? ` ${tMsg(r.error)}` : ""),
+        r.success,
+        r.error
+      );
+      await refreshMods();
+      await verificarInstalacao();
+    } finally {
+      setConsertando(false);
+    }
+  }
+
+  async function restaurarDaQuarentena(item: QuarantineItem) {
+    const r = await window.modManagerAPI.restoreQuarantine(item.id);
+    pushToast(tMsg(r.message), r.success, r.success ? undefined : r.message);
+    await refreshMods();
+    await verificarInstalacao();
+  }
+
+  async function apagarDaQuarentena(item?: QuarantineItem) {
+    const texto = item ? t("health.quarantineDeleteConfirm", { name: item.name }) : t("health.quarantineEmptyConfirm", { count: quarentena.length });
+    if (!(await confirmar(texto))) return;
+    const r = await window.modManagerAPI.emptyQuarantine(item?.id);
+    pushToast(t("health.quarantineDeleted", { count: r.removed }), true);
+    setQuarentena(await window.modManagerAPI.listQuarantine());
   }
 
   // ---- Perfis de mods (ver electron/profiles.ts) ----
@@ -2203,6 +2509,20 @@ export default function App() {
     setForgeCheckedAt(new Date().toISOString());
   }
 
+  /** O que é "atualização" e "incompatível" depende da versão do SPT: o resultado da outra não vale. */
+  function esquecerAtualizacoes() {
+    setForgeStatusByName(new Map());
+    setForgeCheckedAt(null);
+    setForgeResult(null);
+  }
+
+  async function trocarVersaoDoSpt(versao: string) {
+    setSptVersionInput(versao);
+    esquecerAtualizacoes();
+    await window.modManagerAPI.setSptVersionOverride(versao);
+    await refreshMods();
+  }
+
   async function handleCheckForgeUpdates() {
     if (!sptVersionInput.trim()) {
       pushToast(t("toast.enterSptVersion"), false);
@@ -2210,7 +2530,7 @@ export default function App() {
     }
     setCheckingForgeUpdates(true);
     setForgeError(null);
-    const payload = mods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid }));
+    const payload = mods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid, dllGuid: m.dllGuid, type: m.type }));
     const response = await window.modManagerAPI.checkForgeUpdates(payload, sptVersionInput.trim());
     setCheckingForgeUpdates(false);
     setForgeProgress(null);
@@ -2252,7 +2572,7 @@ export default function App() {
     const newMods = updatedMods.filter((m) => !previousKeys.has(selectionKey(m)));
     if (newMods.length === 0) return;
 
-    const payload = newMods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid }));
+    const payload = newMods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid, dllGuid: m.dllGuid, type: m.type }));
     const response = await window.modManagerAPI.checkForgeUpdates(payload, sptVersionInput.trim());
     if (!response.success || !response.result) return;
 
@@ -2348,6 +2668,7 @@ export default function App() {
 
   async function handleOpenBrowse() {
     setBrowseOpen(true);
+    setBrowseModo("mods");
     if (browseCategories.length === 0) {
       window.modManagerAPI.getForgeCategories().then(setBrowseCategories);
     }
@@ -2681,17 +3002,32 @@ export default function App() {
 
   async function runBulk(action: "enable" | "disable" | "remove") {
     if (selectedMods.length === 0) return;
+    // O aviso considera o lote inteiro: dependente que sai junto não reclama.
+    const aviso = action === "enable" ? "" : avisoDependentes(selectedMods.filter((m) => action === "remove" || m.enabled));
     if (action === "remove") {
-      const confirmed = await confirmar(t("toast.confirmRemoveBulk", { count: selectedMods.length }));
+      const pergunta = t("toast.confirmRemoveBulk", { count: selectedMods.length });
+      const confirmed = await confirmar(aviso ? `${aviso}\n\n${pergunta}` : pergunta);
       if (!confirmed) return;
+    } else if (aviso && !(await confirmar(`${aviso}\n\n${t("depwarn.disableAnyway")}`))) {
+      return;
     }
     setMutating(true);
     const succeededKeys = new Set<string>();
+    const falhas: string[] = [];
+    try {
     for (const mod of selectedMods) {
       if (action === "enable" && mod.enabled) continue;
       if (action === "disable" && !mod.enabled) continue;
-      const result = action === "remove" ? await window.modManagerAPI.uninstallMod(mod) : await window.modManagerAPI.toggleMod(mod);
-      if (result.success) succeededKeys.add(selectionKey(mod));
+      // Um item que falha não para os outros, e o motivo aparece no fim. Antes,
+      // uma pasta presa (servidor aberto, Explorer) parava o lote no meio e
+      // deixava a interface travada: parte dos mods de um lado, parte do outro.
+      try {
+        const result = action === "remove" ? await window.modManagerAPI.uninstallMod(mod) : await window.modManagerAPI.toggleMod(mod);
+        if (result.success) succeededKeys.add(selectionKey(mod));
+        else falhas.push(tMsg(result.message));
+      } catch (err) {
+        falhas.push(`${mod.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
 
     if (action === "remove") {
@@ -2703,12 +3039,19 @@ export default function App() {
       setMods((prev) => prev.map((m) => (succeededKeys.has(selectionKey(m)) ? { ...m, enabled: action === "enable" } : m)));
     }
 
-    pushToast(t("toast.bulkProcessed", { done: succeededKeys.size, total: selectedMods.length }), true);
+    pushToast(
+      t("toast.bulkProcessed", { done: succeededKeys.size, total: selectedMods.length }) + (falhas.length > 0 ? ` ${falhas[0]}` : ""),
+      falhas.length === 0,
+      falhas[0]
+    );
     // Em lote, um item de pacote arrasta as partes irmãs junto — a atualização local
-    // acima não sabe disso, então re-escaneia pra lista bater com o disco.
-    if (selectedMods.some((m) => m.packageId)) refreshMods();
+    // acima não sabe disso, então re-escaneia pra lista bater com o disco. Com
+    // falha no meio também: o disco é a verdade, não o que a lista acha.
+    if (selectedMods.some((m) => m.packageId || m.duplicateOnDisk) || falhas.length > 0) refreshMods();
     clearSelection();
-    setMutating(false);
+    } finally {
+      setMutating(false);
+    }
   }
 
   function selectRange(keys: string[]) {
@@ -2752,6 +3095,8 @@ export default function App() {
     onSetOpenMenuKey: setOpenMenuKey,
     disabled: mutating,
     forgeStatusByName,
+    addonsPorMod,
+    onOpenAddons: (modId: number) => abrirAddons(modId),
     t
   };
 
@@ -2762,6 +3107,8 @@ export default function App() {
       <ToastStack
         toasts={toasts}
         detalhesLabel={t("error.details")}
+        fecharLabel={t("toast.clickToClose")}
+        onFechar={(toast) => setToasts((prev) => prev.filter((x) => x.id !== toast.id))}
         onDetalhes={(toast) => {
           setToasts((prev) => prev.filter((x) => x.id !== toast.id));
           void abrirErro(toast.text, toast.raw!);
@@ -2980,6 +3327,7 @@ export default function App() {
       ) : (
         <div
           className="app"
+          style={{ "--header-h": `${alturaCabecalho}px` } as CSSProperties}
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
@@ -2990,7 +3338,7 @@ export default function App() {
               <div className="drop-overlay-box">{t("dropOverlay.text")}</div>
             </div>
           )}
-          <header>
+          <header ref={cabecalhoRef} className={`app-header ${rolou ? "is-stuck" : ""}`}>
             <div>
               <h1>SPT Mod Manager</h1>
             </div>
@@ -3042,26 +3390,44 @@ export default function App() {
             <span className="summary-item">Client: <strong>{summary.client}</strong></span>
             <span className="summary-item summary-active">{t("summary.active")} <strong>{summary.active}</strong></span>
             <span className="summary-item summary-disabled">{t("summary.disabled")} <strong>{summary.disabled}</strong></span>
+            {(() => {
+              // Discreto: só erro e aviso acendem o selo. Resto temporário do app
+              // aparece no painel, mas não chama atenção sozinho.
+              const relevantes = (saude ?? []).filter((p) => p.severity !== "info").length;
+              if (relevantes === 0 || painelSaude) return null;
+              return (
+                <button className="health-chip" onClick={() => void verificarInstalacao()} title={t("health.chipTitle")}>
+                  ⚠ {t("health.chip", { count: relevantes })}
+                </button>
+              );
+            })()}
           </div>
 
           {(() => {
-            // O servidor do SPT 4 não carrega NENHUM mod de servidor se um único
-            // deles declarar uma faixa de SPT que não aceita a versão instalada
-            // (ModValidator: erro e "no mods loaded"). Sem este aviso a pessoa só
-            // descobre no log do servidor, sem saber qual mod é o culpado.
-            const travam = mods.filter((m) => m.type === "server" && m.enabled && m.sptCompatibility === "incompatible");
-            if (travam.length === 0) return null;
-            const nomes = travam.slice(0, 3).map((m) => `${m.name} (${m.sptVersion ?? "?"})`).join(", ");
-            return (
-              <div className="spt-block-warning" role="alert">
-                <strong>{t("warning.serverModsBlockedTitle")}</strong>{" "}
-                {t("warning.serverModsBlocked", {
-                  count: travam.length,
-                  names: nomes + (travam.length > 3 ? t("restore.andMore", { count: travam.length - 3 }) : ""),
-                  version: sptVersionInput || "?"
-                })}
-              </div>
-            );
+            // Mod feito pra outro SPT. O servidor não carrega NENHUM mod de
+            // servidor se um único deles não aceitar a versão (ModValidator), e o
+            // jogo fecha ou pula o mod de client (efeitoNoClient). Sem este aviso
+            // a pessoa só descobre num log, ou nem isso.
+            const textos: [string, EfeitoDeOutroSpt][] = [
+              ["serverModsBlocked", "Server"],
+              ["clientModsExit", "Exits"],
+              ["clientModsIgnored", "Ignored"]
+            ];
+            return textos.map(([caso, efeito]) => {
+              const culpados = mods.filter((m) => m.enabled && efeitoDeOutroSpt(m) === efeito);
+              if (culpados.length === 0) return null;
+              const nomes = culpados.slice(0, 3).map((m) => (m.sptVersion ? `${m.name} (${m.sptVersion})` : m.name)).join(", ");
+              return (
+                <div key={caso} className={`spt-block-warning ${efeito === "Ignored" ? "is-mild" : ""}`} role="alert">
+                  <strong>{t(`warning.${caso}Title`)}</strong>{" "}
+                  {t(`warning.${caso}`, {
+                    count: culpados.length,
+                    names: nomes + (culpados.length > 3 ? t("restore.andMore", { count: culpados.length - 3 }) : ""),
+                    version: sptVersionInput || "?"
+                  })}
+                </div>
+              );
+            });
           })()}
 
           {perfis && perfis.profiles.length > 0 && (
@@ -3223,6 +3589,7 @@ export default function App() {
             </div>
           )}
 
+          <div className={`sticky-filters ${rolou ? "is-stuck" : ""}`}>
           <input
             className="search-bar"
             type="text"
@@ -3287,6 +3654,14 @@ export default function App() {
 
             <span className="filter-separator" />
 
+            {(addonsCatalogo.length > 0 || addonsInstalados.length > 0) && (
+              <button onClick={() => abrirAddons()} title={t("addons.buttonTitle")}>
+                {t("addons.button", { count: addonsCatalogo.length })}
+              </button>
+            )}
+            <button onClick={() => void verificarInstalacao()} disabled={verificandoSaude} title={t("health.checkTitle")}>
+              {verificandoSaude ? t("health.checking") : t("health.check")}
+            </button>
             <button onClick={handleDetectConflicts} disabled={checkingConflicts} title={t("filters.checkConflictsTitle")}>
               {checkingConflicts ? t("filters.checkingConflicts") : t("filters.checkConflicts")}
             </button>
@@ -3294,10 +3669,7 @@ export default function App() {
             <select
               className="version-input"
               value={sptVersionInput}
-              onChange={(e) => {
-                setSptVersionInput(e.target.value);
-                window.modManagerAPI.setSptVersionOverride(e.target.value);
-              }}
+              onChange={(e) => void trocarVersaoDoSpt(e.target.value)}
               title={t("filters.sptVersionTitle")}
             >
               <option value="">{t("filters.sptVersionPlaceholder")}</option>
@@ -3321,6 +3693,7 @@ export default function App() {
                   : t("filters.forgeChecking")
                 : t("filters.forgeCheckButton")}
             </button>
+          </div>
           </div>
 
           {forgeCheckedAt && (
@@ -3399,6 +3772,85 @@ export default function App() {
             </div>
           )}
 
+          {painelSaude && saude && (() => {
+            const ordem = { error: 0, warning: 1, info: 2 } as const;
+            const problemas = [...saude].sort((a, b) => ordem[a.severity] - ordem[b.severity]);
+            const consertaveis = problemas.filter((p) => p.hasFix);
+            return (
+              <section className="upd-panel health-panel" aria-label={t("health.title")}>
+                <div className="upd-head">
+                  <h2 className="upd-title">{t("health.title")}</h2>
+                  <span className="upd-head-spacer" />
+                  {consertaveis.length > 1 && (
+                    <button className="primary" disabled={consertando} onClick={() => void corrigirProblemas(consertaveis.map((p) => p.id))}>
+                      {consertando ? t("health.fixing") : t("health.fixAll", { count: consertaveis.length })}
+                    </button>
+                  )}
+                  <button className="upd-close" onClick={() => setPainelSaude(false)} aria-label={t("common.close")} title={t("common.close")}>
+                    ✕
+                  </button>
+                </div>
+                {problemas.length === 0 ? (
+                  <p className="upd-empty">{t("health.allGood")}</p>
+                ) : (
+                  <ul className="upd-list health-list">
+                    {problemas.map((p) => (
+                      <li key={p.id} className="upd-row health-row">
+                        <div className="upd-name">
+                          <span>
+                            <span className={`health-dot health-${p.severity}`} aria-hidden="true" />
+                            {t(`health.${p.kind}`, p.params)}
+                          </span>
+                          <span className="upd-sub health-hint">{t(`health.${p.kind}.hint`, p.params)}</span>
+                          {p.paths.slice(0, 3).map((x) => (
+                            <span key={x} className="upd-sub health-path">{x}</span>
+                          ))}
+                          {p.paths.length > 3 && <span className="upd-sub">{t("restore.andMore", { count: p.paths.length - 3 }).trim()}</span>}
+                        </div>
+                        <div className="upd-versions" />
+                        <div className="upd-actions">
+                          {p.hasFix && (
+                            <button className="upd-button" disabled={consertando} onClick={() => void corrigirProblemas([p.id])}>
+                              {t("health.fix")}
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {quarentena.length > 0 && (
+                  <details className="upd-section">
+                    <summary className="upd-section-head">
+                      {t("health.quarantine")} <span className="upd-count">{quarentena.length}</span>
+                      <span className="upd-section-hint">{t("health.quarantineHint")}</span>
+                    </summary>
+                    <ul className="upd-list">
+                      {quarentena.map((q) => (
+                        <li key={q.id} className="upd-row">
+                          <div className="upd-name">
+                            <span>{q.name}</span>
+                            <span className="upd-sub health-path">{q.originalRel}</span>
+                          </div>
+                          <div className="upd-versions">
+                            <span className="upd-from">{new Date(q.quando).toLocaleDateString(lang)}</span>
+                          </div>
+                          <div className="upd-actions">
+                            <button className="upd-button" onClick={() => void restaurarDaQuarentena(q)}>{t("health.restore")}</button>
+                            <button className="upd-button ghost" onClick={() => void apagarDaQuarentena(q)}>{t("health.delete")}</button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="upd-note">
+                      <button className="link-button" onClick={() => void apagarDaQuarentena()}>{t("health.quarantineEmpty")}</button>
+                    </p>
+                  </details>
+                )}
+              </section>
+            );
+          })()}
+
           {forgeResult && (() => {
             // Repaginado na 0.8.0: era um parágrafo por mod, com botão laranja em
             // toda linha e as versões onde o texto acabava. Agora é uma lista em
@@ -3406,6 +3858,7 @@ export default function App() {
             // ("Atualizar todos"), e o que não pede ação fica recolhido.
             const pendentes = forgeResult.updates.filter((u) => u.downloadLink && !atualizadosNoPainel.has(u.name));
             const nada =
+              (forgeResult.duplicates?.length ?? 0) === 0 &&
               forgeResult.updates.length === 0 &&
               forgeResult.blocked.length === 0 &&
               forgeResult.incompatible.length === 0 &&
@@ -3524,6 +3977,32 @@ export default function App() {
                           </li>
                         );
                       })}
+                    </ul>
+                  </details>
+                )}
+
+                {(forgeResult.duplicates?.length ?? 0) > 0 && (
+                  // Aberta por padrão: diferente das outras seções recolhidas, esta
+                  // pede ação. Enquanto houver duas pastas do mesmo mod, a checagem
+                  // não sabe qual atualizar e deixa as duas de fora.
+                  <details className="upd-section" open>
+                    <summary className="upd-section-head">
+                      {t("forge.sectionDuplicates")} <span className="upd-count">{forgeResult.duplicates!.length}</span>
+                      <span className="upd-section-hint">{t("forge.sectionDuplicatesHint")}</span>
+                    </summary>
+                    <ul className="upd-list">
+                      {forgeResult.duplicates!.map((d) => (
+                        <li key={`dup-${d.guid}`} className="upd-row">
+                          <div className="upd-name">
+                            <span>{d.mods.map((m) => m.name).join(" + ")}</span>
+                            <span className="upd-sub">{d.guid}</span>
+                          </div>
+                          <div className="upd-versions">
+                            <span className="upd-from">{d.mods.map((m) => m.version ?? "?").join(" / ")}</span>
+                          </div>
+                          <div className="upd-actions" />
+                        </li>
+                      ))}
                     </ul>
                   </details>
                 )}
@@ -3790,9 +4269,261 @@ export default function App() {
         <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setBrowseOpen(false); }}>
           <div className="modal-box forge-browse-modal">
             <div className="modal-header">
-              <strong>{t("browse.title")}</strong>
+              <strong>{browseModo === "addons" ? t("browse.titleAddons") : t("browse.title")}</strong>
               <button onClick={() => setBrowseOpen(false)} title={t("common.close")}>✕</button>
             </div>
+
+            <div className="type-filter-bar browse-tabs" role="tablist">
+              <button
+                role="tab"
+                aria-selected={browseModo === "mods"}
+                className={`type-filter-chip ${browseModo === "mods" ? "active" : ""}`}
+                onClick={() => setBrowseModo("mods")}
+              >
+                {t("browse.tabMods")}
+              </button>
+              <button
+                role="tab"
+                aria-selected={browseModo === "addons"}
+                className={`type-filter-chip ${browseModo === "addons" ? "active" : ""}`}
+                onClick={() => {
+                  setBrowseModo("addons");
+                  if (addonResultados.length === 0 && !addonCarregando) void buscarAddons(1);
+                }}
+              >
+                {t("browse.tabAddons")}
+              </button>
+            </div>
+
+            {browseModo === "addons" && (() => {
+              const instaladoPorId = new Map(addonsInstalados.map((i) => [i.addonId, i]));
+              const nomeDoMod = (modId?: number) => {
+                const m = modId ? mods.find((x) => x.forgeModId === modId) : undefined;
+                return m ? m.forgeName ?? m.name : undefined;
+              };
+              const escopo = addonFiltroMod !== undefined ? `mod:${addonFiltroMod}` : addonsSoMeus ? "meus" : "todos";
+              const filtroLocal = addonEsconderInstalados || addonSoQueServem;
+              const visiveis = addonResultados
+                .filter((a) => !(addonEsconderInstalados && instaladoPorId.has(a.id)))
+                .filter((a) => !(addonSoQueServem && !(a.parentInstalled && a.fitsParent !== false)));
+              // Instalado que sumiu do catálogo ainda precisa do "Remover".
+              const orfaos =
+                addonsSoMeus && !addonBusca.trim() && addonFiltroMod === undefined
+                  ? addonsInstalados.filter((i) => !addonsCatalogo.some((a) => a.id === i.addonId))
+                  : [];
+              return (
+                <>
+                  <div className="forge-browse-controls">
+                    <input
+                      type="text"
+                      placeholder={t("addons.searchPlaceholder")}
+                      value={addonBusca}
+                      onChange={(e) => setAddonBusca(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") void buscarAddons(1); }}
+                    />
+                    <button onClick={() => void buscarAddons(1)} disabled={addonCarregando} className="primary">
+                      {addonCarregando ? t("browse.searching") : t("browse.searchButton")}
+                    </button>
+                    <div className="forge-browse-filters">
+                      {/* Mesmo formato da aba Mods: seletor pro escopo, caixas pros filtros locais. */}
+                      <select
+                        value={escopo}
+                        title={t("addons.scopeTitle")}
+                        disabled={addonCarregando}
+                        onChange={(e) => {
+                          const valor = e.target.value;
+                          if (valor.startsWith("mod:")) return;
+                          const meus = valor === "meus";
+                          setAddonsSoMeus(meus);
+                          setAddonFiltroMod(undefined);
+                          void buscarAddons(1, { soMeus: meus, modId: null });
+                        }}
+                      >
+                        <option value="todos">{t("addons.scopeAll")}</option>
+                        <option value="meus">{t("addons.mine")}</option>
+                        {addonFiltroMod !== undefined && (
+                          <option value={`mod:${addonFiltroMod}`}>{t("addons.forMod", { name: nomeDoMod(addonFiltroMod) ?? "?" })}</option>
+                        )}
+                      </select>
+                      <label className="forge-browse-checkbox" title={t("addons.hideInstalledTitle")}>
+                        <input
+                          type="checkbox"
+                          checked={addonEsconderInstalados}
+                          disabled={addonCarregando}
+                          onChange={(e) => {
+                            setAddonEsconderInstalados(e.target.checked);
+                            void buscarAddons(1, { filtroLocal: e.target.checked || addonSoQueServem });
+                          }}
+                        />
+                        {t("browse.hideInstalled")}
+                      </label>
+                      <label className="forge-browse-checkbox" title={t("addons.onlyFitsTitle")}>
+                        <input
+                          type="checkbox"
+                          checked={addonSoQueServem}
+                          disabled={addonCarregando}
+                          onChange={(e) => {
+                            setAddonSoQueServem(e.target.checked);
+                            void buscarAddons(1, { filtroLocal: e.target.checked || addonEsconderInstalados });
+                          }}
+                        />
+                        {t("addons.onlyFits")}
+                      </label>
+                    </div>
+                  </div>
+
+                  {addonErro && <p className="compare-note">{addonErro}</p>}
+                  {filtroLocal && !addonCarregando && addonResultados.length > 0 && visiveis.length === 0 && (
+                    <p className="compare-note">{t("addons.allHiddenOnPage")}</p>
+                  )}
+
+                  <div className="forge-browse-results">
+                    {!addonCarregando && addonResultados.length === 0 && !addonErro && (
+                      <p className="compare-note">{addonsSoMeus || addonFiltroMod !== undefined ? t("addons.none") : t("addons.noResults")}</p>
+                    )}
+                    {visiveis.map((a) => {
+                      const inst = instaladoPorId.get(a.id);
+                      const escolhidaId = addonVersao.get(a.id) ?? a.recommended?.id ?? a.versions[0]?.id;
+                      const v = a.versions.find((x) => x.id === escolhidaId) ?? a.recommended;
+                      const pai = a.parentName ?? nomeDoMod(a.modId);
+                      const ocupado = instalandoAddon !== null;
+                      return (
+                        <div key={a.id} className="forge-mod-card">
+                          <ForgeThumb src={a.thumbnail} />
+                          <div className="forge-mod-info">
+                            <div className="forge-mod-title-row">
+                              <a
+                                href={a.detailUrl}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  if (a.detailUrl) void window.modManagerAPI.openReleasePage(a.detailUrl);
+                                }}
+                                title={t("browse.viewOnForgeTitle")}
+                              >
+                                {a.name}
+                              </a>
+                              {/* O mod-pai fica no lugar da categoria da aba Mods. */}
+                              {pai && (
+                                <span className="meta-chip" title={t("addons.parentChipTitle", { name: pai })}>
+                                  {pai}
+                                </span>
+                              )}
+                              {!a.parentInstalled && (
+                                <span className="meta-chip forge-chip-incompatible" title={t("addons.openParentTitle")}>
+                                  {t("addons.parentMissing")}
+                                </span>
+                              )}
+                              {a.parentInstalled && v?.fits === false && (
+                                <span
+                                  className="meta-chip forge-chip-incompatible"
+                                  title={t("addons.notForParent", { version: paisDosAddons[a.modId] ?? "?", constraint: v.constraint ?? "?" })}
+                                >
+                                  {t("addons.notFitChip")}
+                                </span>
+                              )}
+                              {inst && (
+                                <span className="meta-chip forge-chip-installed" title={t("browse.installedTitle")}>
+                                  {t("browse.installedWithVersion", { version: inst.version })}
+                                </span>
+                              )}
+                            </div>
+                            {a.teaser && <p className="forge-mod-teaser">{a.teaser}</p>}
+                            <div className="forge-mod-meta">
+                              {a.author && <span>{t("browse.byAuthor", { author: a.author })}</span>}
+                              {a.downloads !== undefined && (
+                                <span>{a.downloads.toLocaleString(lang)} {t("browse.downloadsLabel")}</span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="forge-mod-install">
+                            {a.versions.length > 0 && v ? (
+                              <>
+                                <select
+                                  value={escolhidaId}
+                                  onChange={(e) => {
+                                    const id = Number(e.target.value);
+                                    setAddonVersao((antes) => new Map(antes).set(a.id, id));
+                                  }}
+                                  title={t("browse.chooseVersionTitle")}
+                                >
+                                  {a.versions.map((x) => (
+                                    <option key={x.id} value={x.id}>
+                                      {x.constraint ? t("addons.versionOption", { version: x.version, constraint: x.constraint }) : `v${x.version}`}
+                                    </option>
+                                  ))}
+                                </select>
+                                {!a.parentInstalled ? (
+                                  <button onClick={() => handleOpenModPage(a.modId)} title={t("addons.openParentTitle")}>
+                                    {t("addons.openParent")}
+                                  </button>
+                                ) : inst ? (
+                                  <div className="forge-mod-install-row">
+                                    <button className="primary" disabled={ocupado} onClick={() => void instalarAddon(a, v)}>
+                                      {instalandoAddon === a.id
+                                        ? t("browse.installing")
+                                        : inst.version === v.version
+                                          ? t("browse.reinstallButton")
+                                          : t("addons.update")}
+                                    </button>
+                                    <button className="addon-remove" disabled={ocupado} onClick={() => void removerAddon(a.id, a.name)}>
+                                      {t("addons.remove")}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button className="primary" disabled={ocupado} onClick={() => void instalarAddon(a, v)}>
+                                    {instalandoAddon === a.id ? t("browse.installing") : t("browse.installButton")}
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <span className="forge-mod-no-version">{t("browse.noVersionPublishedShort")}</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {orfaos.length > 0 && (
+                      <>
+                        <p className="compare-note">{t("addons.installedOther")}</p>
+                        {orfaos.map((i) => {
+                          const pai = nomeDoMod(i.modId);
+                          return (
+                            <div key={i.addonId} className="forge-mod-card">
+                              <ForgeThumb src={undefined} />
+                              <div className="forge-mod-info">
+                                <div className="forge-mod-title-row">
+                                  <span className="forge-mod-name-plain">{i.name}</span>
+                                  {pai && <span className="meta-chip">{pai}</span>}
+                                  <span className="meta-chip forge-chip-installed">{t("browse.installedWithVersion", { version: i.version })}</span>
+                                </div>
+                              </div>
+                              <div className="forge-mod-install">
+                                <button disabled={instalandoAddon !== null} onClick={() => void removerAddon(i.addonId, i.name)}>
+                                  {t("addons.remove")}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </>
+                    )}
+                  </div>
+
+                  {addonUltima > 1 && (
+                    <div className="forge-browse-pagination">
+                      <button onClick={() => void buscarAddons(addonPagina - 1)} disabled={addonPagina <= 1 || addonCarregando}>{t("browse.prevPage")}</button>
+                      <span>{t("browse.pageOf", { page: addonPagina, lastPage: addonUltima })}</span>
+                      <button onClick={() => void buscarAddons(addonPagina + 1)} disabled={addonPagina >= addonUltima || addonCarregando}>{t("browse.nextPage")}</button>
+                    </div>
+                  )}
+
+                  <p className="compare-note">{t("addons.note")}</p>
+                </>
+              );
+            })()}
+
+            {browseModo === "mods" && (
+            <>
 
             <div className="forge-browse-controls">
               <input
@@ -3928,10 +4659,10 @@ export default function App() {
                         {mod.category && <span className="meta-chip">{mod.category}</span>}
                         {mod.fikaCompatible && (
                           <span className="meta-chip forge-chip-fika" title={t("browse.fikaCompatibleTitle")}>
-                            {/* U+FE0E força o desenho monocromático: sem ele o
-                                sistema escolhe o emoji colorido, que brigaria
-                                com o resto da barra. */}
-                            Fika&#x2615;&#xFE0E;
+                            {/* Café antes do nome. U+FE0E força o desenho
+                                monocromático: sem ele o sistema escolhe o emoji
+                                colorido, que brigaria com o resto da barra. */}
+                            &#x2615;&#xFE0E; Fika
                           </span>
                         )}
                         {(() => {
@@ -4034,6 +4765,8 @@ export default function App() {
             )}
 
             <p className="compare-note">{t("browse.installNote")}</p>
+            </>
+            )}
           </div>
         </div>
       )}
@@ -4280,21 +5013,55 @@ export default function App() {
 
             <section className="settings-section">
               <h3>{t("settings.mods")}</h3>
-              <div className="settings-row">
-                <span>{t("settings.modSource")}</span>
-                <select
-                  value={activeSourceKey}
-                  onChange={(e) => handleChangeSource(e.target.value)}
-                  title={t("browse.sourceTitle")}
-                >
-                  {modSources.map((src) => (
-                    <option key={src.key} value={src.key}>{src.label}</option>
-                  ))}
-                </select>
-              </div>
               {/* A fonte mora só aqui. No Browse ela parecia um filtro da busca,
-                  mas também decide de onde vem a checagem de atualizações. */}
-              <p className="settings-note">{t("browse.sourceNote")}</p>
+                  mas também decide de onde vem a checagem de atualizações. Com
+                  uma fonte só (desde que a Forge Alt saiu do ar), o seletor some. */}
+              {modSources.length > 1 && (
+                <>
+                  <div className="settings-row">
+                    <span>{t("settings.modSource")}</span>
+                    <select
+                      value={activeSourceKey}
+                      onChange={(e) => handleChangeSource(e.target.value)}
+                      title={t("browse.sourceTitle")}
+                    >
+                      {modSources.map((src) => (
+                        <option key={src.key} value={src.key}>{src.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="settings-note">{t("browse.sourceNote")}</p>
+                </>
+              )}
+              <div className="settings-row">
+                <span>{t("conn.title")}</span>
+                <button onClick={() => void testarConexao()} disabled={testandoConexao}>
+                  {testandoConexao ? t("conn.testing") : t("conn.test")}
+                </button>
+              </div>
+              {conexao && (
+                <>
+                  <ul className="conn-list">
+                    {conexao.results.map((r) => (
+                      <li key={r.id} className={`${r.ok ? "conn-ok" : "conn-fail"}${r.sourceKey && r.sourceKey !== activeSourceKey ? " conn-other" : ""}`}>
+                        <span className="conn-mark" aria-hidden="true">{r.ok ? "✓" : "✗"}</span>
+                        <span className="conn-label">{r.label}</span>
+                        <span className="conn-detail">{r.ok ? `${r.ms} ms` : r.error}</span>
+                        {!r.ok && r.problem && <span className="conn-hint">{t(`conn.hint.${r.problem}`)}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="settings-note">
+                    {/* Fonte que a pessoa não usa pode estar fora do ar sem atrapalhar nada. */}
+                    {conexao.results.every((r) => r.ok || (r.sourceKey && r.sourceKey !== activeSourceKey))
+                      ? t("conn.allOk")
+                      : t("conn.someFailed")}{" "}
+                    <button className="link-button" onClick={() => void copiarConexao()}>
+                      {conexaoCopiada ? t("conn.copied") : t("conn.copy")}
+                    </button>
+                  </p>
+                </>
+              )}
               <div className="settings-row">
                 <span>{t("settings.downloadCache")}</span>
                 <select
@@ -4796,6 +5563,8 @@ function ModList({
   onSetOpenMenuKey,
   disabled = false,
   forgeStatusByName,
+  addonsPorMod,
+  onOpenAddons,
   isExpanded,
   toggleExpanded,
   t
@@ -4831,6 +5600,9 @@ function ModList({
   onSetOpenMenuKey: (key: string | null) => void;
   disabled?: boolean;
   forgeStatusByName?: Map<string, ForgeStatusInfo>;
+  /** Id do mod na fonte -> quantos addons ele tem publicados. */
+  addonsPorMod?: Map<number, number>;
+  onOpenAddons?: (modId: number) => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }) {
   const [lastClickedIndex, setLastClickedIndex] = useState<number | null>(null);
@@ -4863,6 +5635,8 @@ function ModList({
         const isMenuOpen = openMenuKey === key;
         const forgeStatus = forgeStatusByName?.get(mod.name);
         const expanded = isExpanded(node);
+        const idNaFonte = node.parts.find((p) => p.forgeModId)?.forgeModId;
+        const qtdAddons = idNaFonte ? addonsPorMod?.get(idNaFonte) ?? 0 : 0;
         return (
           <Fragment key={node.key}>
           <li
@@ -4931,6 +5705,16 @@ function ModList({
                     {mod.versionManual ? "*" : ""}
                   </span>
                 )}
+                {mod.duplicateOnDisk && (
+                  <span className="meta-chip forge-chip-incompatible" title={t("modlist.duplicateTitle")}>
+                    {t(mod.enabled ? "modlist.duplicateActive" : "modlist.duplicateDisabled")}
+                  </span>
+                )}
+                {qtdAddons > 0 && onOpenAddons && (
+                  <button className="meta-chip addon-chip" onClick={() => onOpenAddons(idNaFonte!)} title={t("addons.chipTitle")}>
+                    {t("addons.chip", { count: qtdAddons })}
+                  </button>
+                )}
                 {mod.forgeLinkManual && (
                   <span className="meta-chip" title={t("modlist.linkedManuallyTitle")}>
                     🔗
@@ -4969,19 +5753,17 @@ function ModList({
                     {t("modlist.forgeInfo", { version: forgeStatus.version ?? "" })}
                   </span>
                 )}
-                {mod.sptCompatibility === "incompatible" && (
-                  // Mod de servidor: o servidor do SPT 4 confere essa faixa ao subir e,
-                  // se UM mod não aceita a versão, não carrega NENHUM (ModValidator).
-                  // Por isso o selo dele é mais forte que o de um mod de client.
+                {/* Travar todos os mods de servidor ou fechar o jogo pesa mais que um
+                    mod sozinho não carregar: o selo desses dois é mais forte. */}
+                {selosDeOutroSpt(node.parts).map(({ efeito, declared }) => (
                   <span
-                    className={`meta-chip forge-chip-incompatible ${mod.type === "server" ? "spt-blocks-server" : ""}`}
-                    title={t(mod.type === "server" ? "modlist.sptIncompatibleServerTitle" : "modlist.sptIncompatibleTitle", {
-                      declared: mod.sptVersion ?? ""
-                    })}
+                    key={efeito}
+                    className={`meta-chip forge-chip-incompatible ${efeito === "Ignored" ? "" : "spt-blocks"}`}
+                    title={t(`modlist.sptIncompatible${efeito}Title`, { declared })}
                   >
-                    {t(mod.type === "server" ? "modlist.sptIncompatibleServer" : "modlist.sptIncompatible")}
+                    {t(`modlist.sptIncompatible${efeito}`)}
                   </span>
-                )}
+                ))}
                 {!node.single && (
                   <span
                     className={`meta-chip package-chip ${node.inferred ? "package-chip-inferred" : ""}`}
