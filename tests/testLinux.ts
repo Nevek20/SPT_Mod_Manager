@@ -1,9 +1,11 @@
 // Suporte a Linux (0.9.0): achar SPT.Server.Linux / SPT.Launcher.Linux, a
-// ordem de preferência por plataforma, como iniciar, e como saber se está aberto.
+// ordem de preferência por plataforma, como iniciar, como saber se está aberto, e
+// pacote com as pastas do SPT em outra caixa (no Linux são outras pastas).
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { findSptExecutable, resolveSptInstance } from "../electron/modManager";
+import AdmZip from "adm-zip";
+import { findSptExecutable, installModFromArchive, resolveSptInstance, scanMods } from "../electron/modManager";
 import { comandosLinux, processoNaLista } from "../electron/launch";
 
 let falhas = 0;
@@ -60,5 +62,26 @@ check(processoNaLista(ps, "EscapeFromTarkov.exe"), "acha o jogo rodando pelo Pro
 check(!processoNaLista(ps, "SPT.Launcher.Linux"), "launcher fechado: não acusa");
 check(!processoNaLista("/usr/bin/vim notas-SPT.Server.Linux.txt", "SPT.Server.Linux"), "nome no meio de outra palavra não conta");
 
-console.log(falhas === 0 ? "\nTodos os testes de Linux passaram." : `\n${falhas} falha(s).`);
-process.exit(falhas === 0 ? 0 : 1);
+// --- pacote com "BepInEx/Plugins" (o do Quest Tracker 1.7.0) ---
+(async () => {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "caixa-"));
+  fs.mkdirSync(path.join(raiz, "BepInEx", "plugins"), { recursive: true });
+  const dll = fs.readFileSync(path.join(__dirname, "fixtures", "Client41.dll"));
+  const zip = new AdmZip();
+  zip.addFile("BepInEx/Plugins/Mod/Mod.dll", dll);
+  zip.addFile("BepInEx/plugins/Mod/Plugins/dados.json", Buffer.from("{}")); // pasta do próprio mod: não é do SPT, fica como está
+  zip.addFile("SPT_Runtime/User/Mods/ModServer/package.json", Buffer.from('{"name":"ModServer","version":"1.0.0"}'));
+  const arq = path.join(raiz, "mod.zip");
+  zip.writeZip(arq);
+  const r = await installModFromArchive(raiz, raiz, arq);
+  const nomes = (dir: string) => fs.readdirSync(path.join(raiz, dir)).sort().join(",");
+  check(r.success && nomes("BepInEx") === "plugins", "BepInEx/Plugins vai pra BepInEx/plugins, sem criar outra pasta");
+  check(nomes("BepInEx/plugins/Mod") === "Mod.dll,Plugins", "as duas metades do mod se juntam, e a pasta dele não muda de nome");
+  check(nomes("user/mods") === "ModServer", "User/Mods dentro de SPT_Runtime também");
+  const lista = scanMods(raiz, raiz).map((m) => `${m.type}:${m.id}${m.manifestOnly ? " (avulso)" : ""}`).sort().join(" ");
+  check(lista === "client:Mod server:ModServer", `aparecem como mods, sem item avulso (${lista})`);
+  fs.rmSync(raiz, { recursive: true, force: true });
+
+  console.log(falhas === 0 ? "\nTodos os testes de Linux passaram." : `\n${falhas} falha(s).`);
+  process.exit(falhas === 0 ? 0 : 1);
+})();

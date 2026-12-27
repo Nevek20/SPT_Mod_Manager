@@ -2168,6 +2168,41 @@ export function flattenWrapperDirs(mergeRoot: string): void {
   }
 }
 
+/** Pastas do SPT dentro de um pacote, escritas como ele as procura. */
+const PASTAS_DO_SPT: Record<string, string[]> = {
+  BepInEx: ["plugins", "patchers", "config"],
+  user: ["mods", "patchers"]
+};
+
+/**
+ * Acerta maiúsculas e minúsculas das pastas do SPT num pacote já extraído. O zip do
+ * Quest Tracker 1.7.0 traz "BepInEx/Plugins": no Windows é a mesma pasta, mas no
+ * Linux é outra, o mod ia pra lá, o jogo não lia e a lista mostrava um item sem nome.
+ * No Windows, só evita que os arquivos dele pareçam avulsos na comparação de caminhos.
+ */
+function acertarCaixa(mergeRoot: string): void {
+  const acertar = (dir: string, certo: string) => {
+    // Pelos nomes listados, e não por existsSync: no Windows ele acharia a pasta
+    // com o nome errado, e juntar uma pasta com ela mesma apagaria tudo.
+    const pastas = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    let jaExiste = pastas.includes(certo);
+    for (const nome of pastas) {
+      if (nome === certo || nome.toLowerCase() !== certo.toLowerCase()) continue;
+      if (jaExiste) {
+        copyRecursive(path.join(dir, nome), path.join(dir, certo));
+        fs.rmSync(path.join(dir, nome), { recursive: true, force: true });
+      } else {
+        fs.renameSync(path.join(dir, nome), path.join(dir, certo));
+        jaExiste = true;
+      }
+    }
+    return jaExiste;
+  };
+  for (const [raiz, filhas] of Object.entries(PASTAS_DO_SPT)) {
+    if (acertar(mergeRoot, raiz)) for (const filha of filhas) acertar(path.join(mergeRoot, raiz), filha);
+  }
+}
+
 function performMerge(
   clientRoot: string,
   serverRoot: string,
@@ -2178,6 +2213,7 @@ function performMerge(
   forgeInfo?: ForgeInstallInfo
 ): InstallResult {
   flattenWrapperDirs(mergeRoot);
+  acertarCaixa(mergeRoot);
   const mergeEntries = fs.readdirSync(mergeRoot, { withFileTypes: true });
   const hasUserFolder = mergeEntries.some((e) => e.isDirectory() && e.name.toLowerCase() === "user");
   const hasBepInExFolder = mergeEntries.some((e) => e.isDirectory() && e.name.toLowerCase() === "bepinex");
