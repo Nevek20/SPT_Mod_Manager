@@ -16,6 +16,7 @@ import {
   detectSptSemver,
   efeitoNoClient,
   escolhaAindaVale,
+  getForgeSptVersions,
   installModFromArchive,
   isProtectedInstancePath,
   readDllModMetadata,
@@ -24,6 +25,7 @@ import {
   uninstallMod
 } from "../electron/modManager";
 import { checkInstallation } from "../electron/health";
+import { setHttpFetch } from "../electron/http";
 import { selosDeOutroSpt } from "../src/modTree";
 import type { ModInfo } from "../electron/types";
 
@@ -188,6 +190,25 @@ const NUCLEO_5 = {
   check("config antiga (sem o registro): cai se a versão maior mudou", escolhaAindaVale("4.1.6", null, "5.0.0"), false);
   check("config antiga: fica se pode ter sido de propósito", escolhaAindaVale("4.0.13", null, "4.1.7"), true);
   check("não deu pra ler o SPT: não descarta", [escolhaAindaVale("4.1.6", "4.1.7", undefined), escolhaAindaVale("4.1.6", null, undefined)], [true, true]);
+
+  console.log("\nseletor de versão");
+  const v = (version: string) => {
+    const [version_major, version_minor, version_patch] = version.split(".").map(Number);
+    return { version, mod_count: 1, version_major, version_minor, version_patch };
+  };
+  const paginas = [[v("4.1.6"), v("3.9.0"), v("3.10.0")], [v("4.1.6"), v("4.1.7"), v("5.0.0")]];
+  const pedidos: string[] = [];
+  let segundaFalha = false;
+  setHttpFetch(async (url) => {
+    const n = Number(new URL(String(url)).searchParams.get("page"));
+    pedidos.push(String(url));
+    if (n === 2 && segundaFalha) return new Response("", { status: 500 });
+    return new Response(JSON.stringify({ data: paginas[n - 1], meta: { last_page: 2 } }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+  check("lê todas as páginas, a mais nova primeiro, sem repetir", (await getForgeSptVersions()).map((x) => x.version), ["5.0.0", "4.1.7", "4.1.6", "3.10.0", "3.9.0"]);
+  check("pede da mais nova pra mais velha", pedidos.every((u) => new URL(u).searchParams.get("sort") === "-version"), true);
+  segundaFalha = true;
+  check("se a segunda página falhar, fica com a primeira", (await getForgeSptVersions()).map((x) => x.version), ["4.1.6", "3.10.0", "3.9.0"]);
 
   for (const p of pastas) fs.rmSync(p, { recursive: true, force: true });
   console.log(falhas ? `\n${falhas} FALHARAM` : "\nSPT 5 OK");

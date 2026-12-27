@@ -3316,27 +3316,27 @@ export interface ForgeSptVersion {
 // seletor em vez de depender de digitação livre (evita erro de digitação e
 // versão inválida).
 export async function getForgeSptVersions(): Promise<ForgeSptVersion[]> {
-  // A API não aceita version_major/minor/patch como parâmetro de ORDENAÇÃO
-  // (só como campo de dado) — pediria "3.9.0" depois de "3.10.0" se a gente
-  // ordenasse pela string "version" (comparação alfabética, não numérica).
-  // Pede os números separados e ordena certinho aqui mesmo.
-  const url = `${activeSource.apiBase}/spt/versions?per_page=50&fields=version,mod_count,version_major,version_minor,version_patch`;
+  // A API entrega no máximo 50 por página, e sem ordem as mais novas podem cair
+  // na segunda: com 57 versões cadastradas, o 5.0.0 e o 4.1.7 sumiam do seletor.
+  const url = `${activeSource.apiBase}/spt/versions?per_page=50&sort=-version&fields=version,mod_count,version_major,version_minor,version_patch`;
+  const list: { version: string; modCount: number; partes: number[] }[] = [];
   try {
-    const res = await forgeFetch(url);
-    if (!res.ok) return [];
-    const json: any = await lerJson(res, activeSource.label);
-    const list = (json?.data || []).map((v: any) => ({
-      version: v.version as string,
-      modCount: v.mod_count as number,
-      major: v.version_major ?? 0,
-      minor: v.version_minor ?? 0,
-      patch: v.version_patch ?? 0
-    }));
-    list.sort((a: any, b: any) => b.major - a.major || b.minor - a.minor || b.patch - a.patch);
-    return list.map(({ version, modCount }: any) => ({ version, modCount }));
+    for (let pagina = 1, ultima = 1; pagina <= ultima && pagina <= 10; pagina++) {
+      const res = await forgeFetch(`${url}&page=${pagina}`);
+      if (!res.ok) break;
+      const json: any = await lerJson(res, activeSource.label);
+      for (const v of json?.data ?? []) {
+        if (list.some((x) => x.version === v.version)) continue;
+        list.push({ version: v.version, modCount: v.mod_count, partes: [v.version_major ?? 0, v.version_minor ?? 0, v.version_patch ?? 0] });
+      }
+      ultima = Number(json?.meta?.last_page) || 1;
+    }
   } catch {
-    return [];
+    // fica com as páginas que chegaram
   }
+  // Reordena aqui, pelos números: não depende de a API comparar "3.10" com "3.9" direito.
+  list.sort(({ partes: a }, { partes: b }) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]);
+  return list.map(({ version, modCount }) => ({ version, modCount }));
 }
 
 function delay(ms: number): Promise<void> {
