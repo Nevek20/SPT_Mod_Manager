@@ -43,7 +43,8 @@ const ler = (f: string) => fs.readFileSync(f, "utf-8");
   let r = await installAddonFromArchive(raiz, raiz, a1, { addonId: 246, name: "DarkMode", version: "1.0.0", modId: 1431 });
   check(r.success, `instala addon de client (${r.message})`);
   check(fs.existsSync(path.join(pai, "Addons", "Dark", "Customs_Dark.jsonc")), "arquivo novo cai dentro da pasta do pai, caixa normalizada");
-  check(!fs.existsSync(path.join(raiz, "Bepinex")) || fs.realpathSync(path.join(raiz, "Bepinex")) === fs.realpathSync(path.join(raiz, "BepInEx")), "não cria uma segunda pasta Bepinex");
+  // Pelos nomes listados: no Windows, "Bepinex" e "BepInEx" são a mesma pasta pro existsSync.
+  check(fs.readdirSync(raiz).filter((n) => n.toLowerCase() === "bepinex").join() === "BepInEx", "não cria uma segunda pasta Bepinex");
   check(ler(path.join(pai, "Configs", "Customs.jsonc")) === "ADDON", "sobrescreve o arquivo do pai");
   const lista = listInstalledAddons(raiz);
   check(lista.length === 1 && lista[0].files.length === 2 && lista[0].modId === 1431, "registrado com os 2 arquivos e o id do pai");
