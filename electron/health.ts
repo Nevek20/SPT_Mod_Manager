@@ -22,7 +22,7 @@
  */
 import fs from "fs";
 import path from "path";
-import { getMetaDir, readDllModMetadata, detectSptSemver, scanMods } from "./modManager";
+import { getMetaDir, guidDaEntrada, readDllModMetadata, detectSptSemver, scanMods } from "./modManager";
 import { readExeProductVersion } from "./peVersion";
 import { lerVersao } from "./semver";
 
@@ -353,8 +353,9 @@ export function checkInstallation(clientRoot: string, serverRoot: string, opcoes
   }
   const porGuid = new Map<string, typeof mods>();
   for (const m of mods) {
-    if (!m.guid || m.manifestOnly || m.duplicateOnDisk) continue;
-    const k = `${m.type}:${m.guid.toLowerCase()}`;
+    const guid = guidDaEntrada(m);
+    if (!guid || m.manifestOnly || m.duplicateOnDisk) continue;
+    const k = `${m.type}:${guid}`;
     porGuid.set(k, [...(porGuid.get(k) ?? []), m]);
   }
   for (const [chave, grupo] of porGuid) {
@@ -372,7 +373,7 @@ export function checkInstallation(clientRoot: string, serverRoot: string, opcoes
       kind: "duplicate-guid",
       severity: "warning",
       params: {
-        guid: grupo[0].guid!,
+        guid: grupo[0].dllGuid ?? grupo[0].guid!,
         names: grupo.map((m) => `${m.id} (${m.version ?? "?"})`).join(", "),
         older: maisVelho.id
       },

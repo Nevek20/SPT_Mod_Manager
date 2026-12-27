@@ -39,6 +39,8 @@ export interface ModInfo {
   packageId?: string; // partes instaladas do mesmo arquivo compartilham esse id
   packageSiblings?: { id: string; type: ModType }[]; // outras partes, quando o pacote é inferido
   guid?: string; // GUID declarado pelo mod (SPT 4.0) — casamento exato com a Forge
+  /** GUID que o próprio DLL declara; o de cima pode ter vindo do registro. */
+  dllGuid?: string;
   /** GUIDs que este mod exige, lidos do DLL (só os obrigatórios). */
   requiresGuids?: string[];
   linkedModName?: string;
@@ -357,7 +359,7 @@ export interface ModManagerAPI {
   getForgeCache: () => Promise<{ statusCache: ForgeStatusCacheEntry[] | null; checkedAt: string | null }>;
   setForgeCache: (statusCache: ForgeStatusCacheEntry[]) => Promise<void>;
   checkForgeUpdates: (
-    mods: { name: string; originalName: string; version?: string; guid?: string; type?: string }[],
+    mods: { name: string; originalName: string; version?: string; guid?: string; dllGuid?: string; type?: string }[],
     sptVersion: string
   ) => Promise<{ success: boolean; result?: ForgeUpdateCheckResult; message?: string }>;
   searchForgeMods: (params: {

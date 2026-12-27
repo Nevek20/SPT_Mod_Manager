@@ -1777,6 +1777,7 @@ export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
       // do runtime do mod e nem sempre é o mesmo — serve de plano B pra quem foi
       // instalado por fora do app.
       guid: registryEntry?.forgeGuid ?? metadata.guid,
+      dllGuid: metadata.guid,
       // Nome publicado na Forge. Diferente de version/author, ele NÃO entra como
       // fallback do nome exibido: o nome da linha é o da pasta (que o usuário pode
       // ter renomeado), e este aqui serve pra linha-pai da árvore, onde as duas
@@ -4923,8 +4924,57 @@ export async function findForgeDownloadForName(
   return { found: true, downloadLink: info.latestVersionLink, version: info.latestVersion, forgeName: info.forgeName };
 }
 
+/**
+ * GUID que diz QUAL mod é esta entrada, pra comparar uma com a outra. O do
+ * registro é o da página do catálogo e vale pra todas as partes do pacote: por
+ * ele, o plugin do UI Fixes e a biblioteca do lado pareciam duas cópias.
+ *
+ * Client sem GUID no DLL é biblioteca, não é um mod. Mod de servidor sem ele é o
+ * do SPT 3 (package.json), e aí o do registro é o que existe.
+ */
+export function guidDaEntrada(m: { type?: string; guid?: string; dllGuid?: string }): string | undefined {
+  return (m.dllGuid ?? (m.type === "client" ? undefined : m.guid))?.toLowerCase();
+}
+
+type ModChecado = { name: string; originalName: string; version?: string; guid?: string; dllGuid?: string; type?: string };
+
+/**
+ * Mais de uma entrada na mesma página do catálogo: cópia esquecida ou parte do
+ * mesmo mod? As duas pedem respostas opostas.
+ *
+ * - Cópia: o DLL declara o mesmo GUID. A consulta é por GUID, e com duas versões
+ *   dele ficava valendo uma só, com o nome da outra: o relato do jsheppard
+ *   ("atualizar WTT Armory de 2.0.5 pra 3.0.0" com a 3.0.0 instalada; uma sobra
+ *   da 2.0.5 em outra pasta). Pior, atualizar instalava por cima da pasta errada.
+ *   Sai da comparação e vai pra uma lista própria, até a pessoa resolver qual fica.
+ * - Parte: o DLL declara outro GUID, ou nenhum. É a biblioteca que o mod traz do
+ *   lado (Tyfon.UIFixes.Net.dll, do UI Fixes) ou um segundo plugin. Mandar
+ *   remover quebraria o mod: só sai da comparação, e o principal responde por ela.
+ *
+ * Tipos diferentes (metade servidor + metade cliente do mesmo pacote) são
+ * legítimos, e cada metade tem o seu principal.
+ */
+function separarCopias(mods: ModChecado[], guidDaPagina: string): { principais: ModChecado[]; copias: ModChecado[] } {
+  const daPagina = guidDaPagina.toLowerCase();
+  const guidDe = (m: ModChecado) => guidDaEntrada(m) ?? (m.type === "client" ? undefined : daPagina);
+  const comMod = mods.filter(guidDe);
+  const candidatos = comMod.length > 0 ? comMod : mods.slice(0, 1); // só a biblioteca: ela responde pelo mod
+
+  // Sem versão não há o que comparar: segue como antes, só pra informar a do catálogo.
+  const principais = candidatos.filter((m) => !m.version);
+  const copias: ModChecado[] = [];
+  const comVersao = candidatos.filter((m) => m.version);
+  for (const tipo of new Set(comVersao.map((m) => m.type))) {
+    const doTipo = comVersao.filter((m) => m.type === tipo);
+    const repetidos = doTipo.filter((m) => doTipo.some((o) => o.originalName !== m.originalName && guidDe(o) === guidDe(m)));
+    if (repetidos.length > 0) copias.push(...repetidos);
+    else principais.push(doTipo.find((m) => guidDe(m) === daPagina) ?? doTipo[0]);
+  }
+  return { principais, copias };
+}
+
 export async function checkForgeUpdates(
-  mods: { name: string; originalName: string; version?: string; guid?: string; type?: string }[],
+  mods: ModChecado[],
   sptVersion: string,
   onProgress?: (done: number, total: number) => void,
   cacheRoot?: string
@@ -4939,7 +4989,8 @@ export async function checkForgeUpdates(
   const unmatched: string[] = [];
   const skippedByBudget: string[] = [];
   const infoOnly: ForgeUpdateItem[] = [];
-  const comVersao: { mod: (typeof mods)[number]; identifier: string }[] = [];
+  const duplicates: ForgeDuplicate[] = [];
+  const porPagina = new Map<string, { latestVersion?: string; mods: ModChecado[] }>();
 
   // Resolve TODOS os mods de uma vez (poucas requisições em lote), em vez de uma
   // requisição por mod com pausa entre elas — muito mais rápido e com muito mais
@@ -4966,50 +5017,27 @@ export async function checkForgeUpdates(
       else unmatched.push(mod.name);
       continue;
     }
-    if (mod.version) {
-      // Tem versão local — entra na comparação de verdade contra o Forge. A
-      // decisão final fica pro passo abaixo, que separa pastas duplicadas.
-      comVersao.push({ mod, identifier: info.identifier });
-    } else if (info.latestVersion) {
-      // Sem versão local pra comparar (ex: mod só de .dll, sem package.json) —
-      // mostra a versão mais recente conhecida como informação, sem alegar
-      // que é "atualização disponível" já que não sabemos a versão instalada.
-      infoOnly.push({ name: mod.name, recommendedVersion: info.latestVersion, reason: "no_local_version" });
-    } else {
-      unmatched.push(mod.name);
-    }
+    const pagina = porPagina.get(info.identifier) ?? { latestVersion: info.latestVersion, mods: [] };
+    pagina.mods.push(mod);
+    porPagina.set(info.identifier, pagina);
   }
 
-  // Duas pastas do MESMO tipo apontando pro mesmo mod do catálogo. A consulta
-  // é por GUID, e com duas versões do mesmo GUID ficava valendo uma só, com o
-  // nome da outra: o relato do jsheppard ("atualizar WTT Armory de 2.0.5 pra
-  // 3.0.0" com a 3.0.0 instalada; uma sobra da 2.0.5 em outra pasta). Pior,
-  // atualizar instalava por cima da pasta errada. Essas saem da comparação e
-  // vão pra uma lista própria, até a pessoa resolver qual fica.
-  //
-  // Tipos diferentes (metade servidor + metade cliente do mesmo pacote) são
-  // legítimos e seguem como antes.
-  const porGuid = new Map<string, typeof comVersao>();
-  for (const c of comVersao) {
-    const lista = porGuid.get(c.identifier) ?? [];
-    lista.push(c);
-    porGuid.set(c.identifier, lista);
-  }
-  const duplicates: ForgeDuplicate[] = [];
-  for (const [identifier, lista] of porGuid) {
-    const porTipo = new Map<string, typeof comVersao>();
-    for (const c of lista) {
-      const tipo = c.mod.type ?? "?";
-      porTipo.set(tipo, [...(porTipo.get(tipo) ?? []), c]);
-    }
-    const repetidos = [...porTipo.values()].filter((g) => new Set(g.map((c) => c.mod.originalName)).size > 1).flat();
-    for (const c of lista) {
-      if (repetidos.includes(c)) continue;
-      pairs.push(`${identifier}:${c.mod.version}`);
-      nameByIdentifier.set(identifier, c.mod.name);
-    }
-    if (repetidos.length > 0) {
-      duplicates.push({ guid: identifier, mods: repetidos.map((c) => ({ name: c.mod.name, version: c.mod.version })) });
+  for (const [identifier, pagina] of porPagina) {
+    const { principais, copias } = separarCopias(pagina.mods, identifier);
+    if (copias.length > 0) duplicates.push({ guid: identifier, mods: copias.map((m) => ({ name: m.name, version: m.version })) });
+    for (const mod of principais) {
+      if (mod.version) {
+        // Tem versão local — entra na comparação de verdade contra o Forge.
+        pairs.push(`${identifier}:${mod.version}`);
+        nameByIdentifier.set(identifier, mod.name);
+      } else if (pagina.latestVersion) {
+        // Sem versão local pra comparar (ex: mod só de .dll, sem package.json) —
+        // mostra a versão mais recente conhecida como informação, sem alegar
+        // que é "atualização disponível" já que não sabemos a versão instalada.
+        infoOnly.push({ name: mod.name, recommendedVersion: pagina.latestVersion, reason: "no_local_version" });
+      } else {
+        unmatched.push(mod.name);
+      }
     }
   }
 

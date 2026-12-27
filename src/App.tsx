@@ -2282,7 +2282,7 @@ export default function App() {
     }
     setCheckingForgeUpdates(true);
     setForgeError(null);
-    const payload = mods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid, type: m.type }));
+    const payload = mods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid, dllGuid: m.dllGuid, type: m.type }));
     const response = await window.modManagerAPI.checkForgeUpdates(payload, sptVersionInput.trim());
     setCheckingForgeUpdates(false);
     setForgeProgress(null);
@@ -2324,7 +2324,7 @@ export default function App() {
     const newMods = updatedMods.filter((m) => !previousKeys.has(selectionKey(m)));
     if (newMods.length === 0) return;
 
-    const payload = newMods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid, type: m.type }));
+    const payload = newMods.map((m) => ({ name: m.name, originalName: m.originalName, version: m.version, guid: m.guid, dllGuid: m.dllGuid, type: m.type }));
     const response = await window.modManagerAPI.checkForgeUpdates(payload, sptVersionInput.trim());
     if (!response.success || !response.result) return;
 
