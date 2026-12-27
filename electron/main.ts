@@ -1,5 +1,6 @@
 import { MOD_SOURCES, getSourceByKey } from "./sources";
-import { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, clipboard, net } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, shell, Menu, session, clipboard, net, screen } from "electron";
+import { parseWindowLayout, snapshotFromNormalBounds } from "./windowLayout";
 import { setHttpFetch, httpFetch } from "./http";
 import { testConnections, resumoTexto } from "./connection";
 import { installAddonFromArchive, uninstallAddon, listInstalledAddons } from "./addons";
@@ -100,7 +101,8 @@ const store = new Store<InstanceConfig>({
     downloadCacheGB: CACHE_DEFAULT_GB,
     maxDownloads: 1,
     hardwareAcceleration: true,
-    gpuAutoDisabled: false
+    gpuAutoDisabled: false,
+    windowLayout: null
   }
 });
 
@@ -256,15 +258,62 @@ app.on("before-quit", (evento) => {
   if (sptInicial) limparDownloadsInterrompidos(sptInicial);
 }
 
+function layoutDaTela(win?: BrowserWindow | null, htmlCheio = false) {
+  if (!win || win.isDestroyed()) return;
+  store.set(
+    "windowLayout",
+    snapshotFromNormalBounds(win.getNormalBounds(), {
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen() || htmlCheio
+    })
+  );
+}
+
 function createWindow() {
+  const bruto = store.get("windowLayout");
+  const palpite = parseWindowLayout(bruto);
+  const area =
+    palpite.x !== undefined && palpite.y !== undefined
+      ? screen.getDisplayMatching({ x: palpite.x, y: palpite.y, width: palpite.width, height: palpite.height }).workArea
+      : undefined;
+  const layout = parseWindowLayout(bruto, area);
   mainWindow = new BrowserWindow({
-    width: 1100,
-    height: 750,
+    ...(layout.x !== undefined && layout.y !== undefined ? { x: layout.x, y: layout.y } : {}),
+    width: layout.width,
+    height: layout.height,
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false
     }
+  });
+  if (layout.maximized) mainWindow.maximize();
+  if (layout.fullscreen) mainWindow.setFullScreen(true);
+  mainWindow.once("ready-to-show", () => mainWindow?.show());
+  let htmlCheio = false;
+  let layoutTimer: ReturnType<typeof setTimeout> | undefined;
+  const adiar = () => {
+    clearTimeout(layoutTimer);
+    layoutTimer = setTimeout(() => layoutDaTela(mainWindow, htmlCheio), 250);
+  };
+  mainWindow.on("resize", adiar);
+  mainWindow.on("move", adiar);
+  mainWindow.on("maximize", adiar);
+  mainWindow.on("unmaximize", adiar);
+  mainWindow.on("enter-full-screen", adiar);
+  mainWindow.on("leave-full-screen", adiar);
+  mainWindow.webContents.on("enter-html-full-screen", () => {
+    htmlCheio = true;
+    adiar();
+  });
+  mainWindow.webContents.on("leave-html-full-screen", () => {
+    htmlCheio = false;
+    adiar();
+  });
+  mainWindow.on("close", () => {
+    clearTimeout(layoutTimer);
+    layoutDaTela(mainWindow, htmlCheio);
   });
 
   // A interface caiu (falta de memória, travou): recarrega em vez de deixar a
