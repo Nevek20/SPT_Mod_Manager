@@ -26,6 +26,7 @@ import {
   getModSource,
   pingModSourceDetailed,
   compatibilidadeComSpt,
+  escolhaAindaVale,
   checkForgeUpdates,
   getForgeSptVersions,
   searchForgeMods,
@@ -71,8 +72,10 @@ const store = new Store<InstanceConfig>({
     sptPath: null,
     serverRoot: null,
     sptVersionOverride: null,
+    sptVersionOverrideFor: null,
     forgeStatusCache: null,
     forgeCheckedAt: null,
+    forgeCacheKey: null,
     modSourceKey: null,
     downloadCacheGB: CACHE_DEFAULT_GB,
     maxDownloads: 1,
@@ -134,22 +137,47 @@ setHttpFetch(async (url, init) => {
 // o padrão até a primeira troca, ignorando a escolha do usuário na sessão toda.
 setModSource(store.get("modSourceKey"));
 
-// Builds por versão do SPT (ver modManager.ts, aplicarBuilds): toda resposta da
-// fonte escolhe o arquivo da versão do SPT desta instância. A detecção lê o
-// executável do servidor, então guarda o resultado por alguns segundos em vez
-// de ler a cada resposta da API.
+// A detecção lê o executável do servidor, e a versão é perguntada a cada
+// resposta da API: guarda o resultado por alguns segundos.
 let versaoSptMemo: { chave: string; valor: string | undefined; quando: number } | null = null;
-configurarVersaoSptParaBuilds(() => {
-  const sptPath = store.get("sptPath");
-  const override = store.get("sptVersionOverride");
-  if (override) return override;
-  if (!sptPath) return undefined;
-  const chave = sptPath;
+function versaoInstalada(): string | undefined {
+  const chave = store.get("sptPath");
+  if (!chave) return undefined;
   if (versaoSptMemo && versaoSptMemo.chave === chave && Date.now() - versaoSptMemo.quando < 30_000) return versaoSptMemo.valor;
-  const valor = detectSptSemver(sptPath, getServerRoot() ?? undefined);
+  const valor = detectSptSemver(chave, getServerRoot() ?? undefined);
   versaoSptMemo = { chave, valor, quando: Date.now() };
   return valor;
-});
+}
+
+/** A versão escolhida à mão. Descarta a escolha que ficou de um SPT que não está mais na pasta. */
+function versaoEscolhida(): string | null {
+  const escolhida = store.get("sptVersionOverride");
+  if (!escolhida || escolhaAindaVale(escolhida, store.get("sptVersionOverrideFor"), versaoInstalada())) return escolhida;
+  escolherVersao(null);
+  return null;
+}
+
+function escolherVersao(versao: string | null) {
+  const instalada = versaoInstalada();
+  // Escolher a própria versão instalada não é uma escolha: segue a detecção.
+  const escolha = versao && versao !== instalada ? versao : null;
+  store.set("sptVersionOverride", escolha);
+  store.set("sptVersionOverrideFor", escolha ? instalada ?? null : null);
+}
+
+/** Versão do SPT que o app usa pra tudo: a escolhida, senão a instalada. */
+function versaoDoSpt(): string | undefined {
+  return versaoEscolhida() ?? versaoInstalada();
+}
+
+/** "Tem atualização" depende da instância e da versão do SPT em que foi perguntado. */
+function chaveDasAtualizacoes(): string {
+  return `${store.get("sptPath")}|${versaoDoSpt()}`;
+}
+
+// Builds por versão do SPT (ver modManager.ts, aplicarBuilds): toda resposta da
+// fonte escolhe o arquivo da versão do SPT desta instância.
+configurarVersaoSptParaBuilds(versaoDoSpt);
 
 // sptPath (armazenado) é sempre a raiz de CLIENT. serverRoot é igual a sptPath na
 // grande maioria das instâncias; só é diferente quando a instalação é "dividida" (o
@@ -360,6 +388,10 @@ ipcMain.handle("select-spt-folder", async () => {
   }
   store.set("sptPath", resolved.instance.clientRoot);
   store.set("serverRoot", resolved.instance.serverRoot);
+  // Pasta escolhida de novo: a versão guardada era da anterior, e a detecção
+  // desta tem que ser lida agora, não a de alguns segundos atrás.
+  versaoSptMemo = null;
+  escolherVersao(null);
   return {
     success: true,
     path: resolved.instance.clientRoot,
@@ -380,7 +412,7 @@ ipcMain.handle("scan-mods", () => {
   // A compatibilidade é calculada aqui (e não no scan) porque depende da versão do SPT
   // ESCOLHIDA pelo usuário, que o backend só conhece pelo store. Fazer aqui evita
   // duplicar a lógica de comparação de versão no processo de interface.
-  const instanceVersion = store.get("sptVersionOverride") ?? detectSptSemver(sptPath, getServerRoot() ?? undefined);
+  const instanceVersion = versaoDoSpt();
   return scanMods(sptPath, getServerRoot()!).map((mod) => ({
     ...mod,
     ...compatibilidadeComSpt(mod, instanceVersion)
@@ -437,7 +469,7 @@ ipcMain.handle("get-spt-semver", () => {
   return detectSptSemver(sptPath, getServerRoot() ?? undefined);
 });
 
-ipcMain.handle("get-spt-version-override", () => store.get("sptVersionOverride"));
+ipcMain.handle("get-spt-version-override", () => versaoEscolhida());
 
 // Testar conexão (issue #8): só lê, não muda nada.
 ipcMain.handle("test-connection", async () => {
@@ -461,22 +493,24 @@ ipcMain.handle("set-mod-source", async (_event, key: string) => {
   return { success: true, activeKey: source.key };
 });
 
-ipcMain.handle("set-spt-version-override", (_event, value: string) => {
-  store.set("sptVersionOverride", value || null);
+ipcMain.handle("set-spt-version-override", (_event, value: unknown) => {
+  escolherVersao(typeof value === "string" && value ? value : null);
 });
 
 ipcMain.handle("get-forge-spt-versions", () => getForgeSptVersions());
 
-ipcMain.handle("get-forge-cache", () => ({
-  statusCache: store.get("forgeStatusCache"),
-  checkedAt: store.get("forgeCheckedAt")
-}));
+ipcMain.handle("get-forge-cache", () => {
+  // Resultado de outra versão do SPT não vale: ofereceria o arquivo dela.
+  if (store.get("forgeCacheKey") !== chaveDasAtualizacoes()) return { statusCache: null, checkedAt: null };
+  return { statusCache: store.get("forgeStatusCache"), checkedAt: store.get("forgeCheckedAt") };
+});
 
 ipcMain.handle(
   "set-forge-cache",
   (_event, statusCache: { name: string; status: string; version?: string }[]) => {
     store.set("forgeStatusCache", statusCache as any);
     store.set("forgeCheckedAt", new Date().toISOString());
+    store.set("forgeCacheKey", chaveDasAtualizacoes());
   }
 );
 
@@ -669,8 +703,7 @@ ipcMain.handle("fetch-mod-dependencies-batch", async (_event, chaves: string[]) 
       version: m.version,
       requiresGuids: m.requiresGuids
     }));
-    const sptVersion = store.get("sptVersionOverride") ?? detectSptSemver(sptPath, getServerRoot() ?? undefined);
-    return await fetchModDependenciesBatch(chaves, sptVersion ?? undefined, instalados);
+    return await fetchModDependenciesBatch(chaves, versaoDoSpt(), instalados);
   } catch {
     return {};
   }
@@ -686,8 +719,7 @@ ipcMain.handle("fetch-mod-dependencies", async (_event, modId: number | string, 
       version: m.version,
       requiresGuids: m.requiresGuids
     }));
-    const sptVersion = store.get("sptVersionOverride") ?? detectSptSemver(sptPath, getServerRoot() ?? undefined);
-    return await fetchModDependencies(modId, modVersion, sptVersion ?? undefined, instalados);
+    return await fetchModDependencies(modId, modVersion, versaoDoSpt(), instalados);
   } catch {
     // Falhar aqui não pode impedir a instalação: a checagem é auxílio, não pedágio.
     return [];

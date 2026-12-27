@@ -56,8 +56,10 @@ export interface InstanceConfig {
   sptPath: string | null;
   serverRoot: string | null; // normalmente igual a sptPath; diferente só em instalações "divididas" (client numa pasta, server numa subpasta)
   sptVersionOverride: string | null;
+  sptVersionOverrideFor: string | null; // versão instalada quando a escolha foi feita (ver escolhaAindaVale)
   forgeStatusCache: { name: string; status: "update" | "blocked" | "incompatible" | "info"; version?: string }[] | null;
   forgeCheckedAt: string | null;
+  forgeCacheKey: string | null; // de que instância e versão do SPT são os dois campos acima
   modSourceKey: string | null; // fonte de mods escolhida; null = padrão
   downloadCacheGB: number; // limite do cache de downloads, 0 = desligado
   maxDownloads: number; // downloads simultâneos na fila (1 a 3)

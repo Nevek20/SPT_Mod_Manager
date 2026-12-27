@@ -1636,6 +1636,22 @@ export function efeitoNoClient(
   return satisfaz(mod.sptVersion, instanceVersion) === false ? "game-exits" : undefined;
 }
 
+/**
+ * A versão do SPT escolhida à mão ainda vale? Ela foi escolhida pro SPT que
+ * estava na pasta. Atualizado por cima (4.1 pro 5.0), a escolha velha seguiria
+ * filtrando o catálogo e baixando o arquivo da versão errada.
+ *
+ * `instaladaNaEscolha` é null em config de antes da 0.9.0, que não guardava isso:
+ * aí só outra versão maior prova que o SPT mudou.
+ */
+export function escolhaAindaVale(escolhida: string, instaladaNaEscolha: string | null, instalada: string | undefined): boolean {
+  if (!instalada) return true; // não deu pra ler: não descarta a escolha no escuro
+  if (instaladaNaEscolha) return instaladaNaEscolha === instalada;
+  const a = lerVersao(escolhida);
+  const b = lerVersao(instalada);
+  return !a || !b || a[0] === b[0];
+}
+
 /** Selo de compatibilidade com o SPT, pela regra do lado em que o mod roda. */
 export function compatibilidadeComSpt(
   mod: ModInfo,

@@ -4,6 +4,7 @@
  *   - o núcleo novo não é mod: não aparece na lista, não desativa, não é removido
  *     nem sobrescrito por um pacote;
  *   - mod de client feito pra outro SPT é avisado com o que acontece de verdade;
+ *   - a versão escolhida à mão e o seletor acompanham a troca do SPT.
  * Os DLLs de tests/fixtures vieram do compilador C# (ver mods.cs lá).
  */
 import fs from "fs";
@@ -14,6 +15,7 @@ import {
   compatibilidadeComSpt,
   detectSptSemver,
   efeitoNoClient,
+  escolhaAindaVale,
   installModFromArchive,
   isProtectedInstancePath,
   readDllModMetadata,
@@ -179,6 +181,13 @@ const NUCLEO_5 = {
     );
     check("DLL solto também diz de quem depende", scanMods(jogo, srv).find((m) => m.id === "Client40.dll")?.requiresGuids, ["com.teste.minima", "com.teste.dura"]);
   }
+
+  console.log("\nversão escolhida à mão");
+  check("a escolha sobrevive a reabrir o app", escolhaAindaVale("4.0.13", "4.1.7", "4.1.7"), true);
+  check("cai quando o SPT da pasta muda", escolhaAindaVale("4.1.6", "4.1.7", "5.0.0"), false);
+  check("config antiga (sem o registro): cai se a versão maior mudou", escolhaAindaVale("4.1.6", null, "5.0.0"), false);
+  check("config antiga: fica se pode ter sido de propósito", escolhaAindaVale("4.0.13", null, "4.1.7"), true);
+  check("não deu pra ler o SPT: não descarta", [escolhaAindaVale("4.1.6", "4.1.7", undefined), escolhaAindaVale("4.1.6", null, undefined)], [true, true]);
 
   for (const p of pastas) fs.rmSync(p, { recursive: true, force: true });
   console.log(falhas ? `\n${falhas} FALHARAM` : "\nSPT 5 OK");

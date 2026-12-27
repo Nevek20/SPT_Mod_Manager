@@ -1547,12 +1547,10 @@ export default function App() {
       setPainelSaude(false);
       window.modManagerAPI.getLaunchTargets().then(setLaunchTargets);
       setSptVersion(await window.modManagerAPI.getSptVersion());
-      // Instância NOVA: a escolha manual salva era da anterior, então é descartada
-      // aqui. Se ficasse guardada, o próximo boot a ressuscitaria por cima da
-      // detecção desta instalação — e aí a versão errada voltaria sozinha.
-      const semver = await window.modManagerAPI.getSptSemver();
-      window.modManagerAPI.setSptVersionOverride("");
-      setSptVersionInput(semver || "");
+      // Instância NOVA: a escolha manual e o resultado da última checagem eram da
+      // anterior. A escolha guardada o backend já descartou (select-spt-folder).
+      esquecerAtualizacoes();
+      setSptVersionInput((await window.modManagerAPI.getSptSemver()) || "");
       // Sem isso, o dropdown de versão do SPT ficava só com o placeholder na primeira
       // vez que alguém selecionava a pasta — só populava depois de fechar e reabrir o
       // app (quando o efeito de inicialização, que já buscava isso, finalmente rodava
@@ -2273,6 +2271,20 @@ export default function App() {
     const asArray: ForgeStatusCacheEntry[] = Array.from(map.entries()).map(([name, v]) => ({ name, ...v }));
     window.modManagerAPI.setForgeCache(asArray);
     setForgeCheckedAt(new Date().toISOString());
+  }
+
+  /** O que é "atualização" e "incompatível" depende da versão do SPT: o resultado da outra não vale. */
+  function esquecerAtualizacoes() {
+    setForgeStatusByName(new Map());
+    setForgeCheckedAt(null);
+    setForgeResult(null);
+  }
+
+  async function trocarVersaoDoSpt(versao: string) {
+    setSptVersionInput(versao);
+    esquecerAtualizacoes();
+    await window.modManagerAPI.setSptVersionOverride(versao);
+    await refreshMods();
   }
 
   async function handleCheckForgeUpdates() {
@@ -3320,10 +3332,7 @@ export default function App() {
             <select
               className="version-input"
               value={sptVersionInput}
-              onChange={(e) => {
-                setSptVersionInput(e.target.value);
-                window.modManagerAPI.setSptVersionOverride(e.target.value);
-              }}
+              onChange={(e) => void trocarVersaoDoSpt(e.target.value)}
               title={t("filters.sptVersionTitle")}
             >
               <option value="">{t("filters.sptVersionPlaceholder")}</option>
