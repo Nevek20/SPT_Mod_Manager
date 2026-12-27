@@ -441,7 +441,8 @@ header h1 {
 }
 
 .version-input {
-  width: 130px;
+  /* Do tamanho do texto escolhido. Fixa em 130px, cortava a quantidade de mods. */
+  field-sizing: content;
   background: var(--bg-panel-raised);
   border: 1px solid var(--border);
   color: var(--text);
