@@ -9,7 +9,7 @@
  *     só lê o user/mods de SPT_Runtime);
  *   - o mesmo mod nas pastas ativa e desativada;
  *   - duas pastas do mesmo mod (mesmo GUID), uma delas sobra de versão antiga;
- *   - spt-core.dll de outra versão do SPT (só avisa: o app não distribui SPT);
+ *   - client do SPT de outra versão que o servidor (só avisa: o app não distribui SPT);
  *   - restos de download/extração do próprio app.
  *
  * Nada é apagado: o que sai vai pra uma QUARENTENA dentro da pasta de dados do
@@ -22,7 +22,15 @@
  */
 import fs from "fs";
 import path from "path";
-import { getMetaDir, guidDaEntrada, readDllModMetadata, detectSptSemver, scanMods } from "./modManager";
+import {
+  SPT_CORE_DLLS,
+  detectSptSemver,
+  getMetaDir,
+  guidDaEntrada,
+  isProtectedClientEntry,
+  readDllModMetadata,
+  scanMods
+} from "./modManager";
 import { readExeProductVersion } from "./peVersion";
 import { lerVersao } from "./semver";
 
@@ -55,7 +63,6 @@ export interface Problema {
   acoes?: Acao[];
 }
 
-const PROTEGIDOS_PLUGINS = new Set(["spt", "spt-core.dll"]);
 const PREFIXOS_TEMP = [".tmp-forge-download-", ".tmp-mod-extract-"];
 /** Resto temporário mais novo que isso pode ser de uma instalação em andamento. */
 const IDADE_MINIMA_TEMP_MS = 10 * 60 * 1000;
@@ -196,7 +203,7 @@ export function checkInstallation(clientRoot: string, serverRoot: string, opcoes
   ]) {
     const nomesAtivos = new Set(listar(ativos).map((e) => e.name.toLowerCase()));
     for (const e of listar(desativados)) {
-      if (!nomesAtivos.has(e.name.toLowerCase()) || PROTEGIDOS_PLUGINS.has(e.name.toLowerCase())) continue;
+      if (!nomesAtivos.has(e.name.toLowerCase()) || isProtectedClientEntry(e.name)) continue;
       const copia = path.join(desativados, e.name);
       problemas.push({
         id: `duplicate-folders:${rel(clientRoot, copia)}`,
@@ -226,7 +233,7 @@ export function checkInstallation(clientRoot: string, serverRoot: string, opcoes
   ];
   for (const [base, destinosAninhados] of destinosPorBase) {
     for (const e of listar(base)) {
-      if (!e.isDirectory() || PROTEGIDOS_PLUGINS.has(e.name.toLowerCase())) continue;
+      if (!e.isDirectory() || isProtectedClientEntry(e.name)) continue;
       const externa = path.join(base, e.name);
       // Mod de servidor de verdade (DLL ou package.json no primeiro nível) que
       // por acaso tem uma subpasta com esse nome: não é aninhamento.
@@ -325,7 +332,7 @@ export function checkInstallation(clientRoot: string, serverRoot: string, opcoes
   }
   for (const pasta of [p.plugins, p.pluginsDesativados]) {
     for (const e of listar(pasta)) {
-      if (PROTEGIDOS_PLUGINS.has(e.name.toLowerCase())) continue;
+      if (isProtectedClientEntry(e.name)) continue;
       const alvo = path.join(pasta, e.name);
       if (ladoDoMod(alvo) !== "server") continue;
       const destinoBase = pasta === p.plugins ? p.serverMods : p.serverDesativados;
@@ -384,22 +391,21 @@ export function checkInstallation(clientRoot: string, serverRoot: string, opcoes
     });
   }
 
-  // --- spt-core.dll de outra versão ---
-  const core = path.join(p.plugins, "spt", "spt-core.dll");
-  if (existe(core)) {
-    const doCore = readExeProductVersion(core);
-    const doServidor = detectSptSemver(clientRoot, serverRoot);
-    const a = lerVersao(doCore);
-    const b = lerVersao(doServidor);
-    if (a && b && (a[0] !== b[0] || a[1] !== b[1] || a[2] !== b[2])) {
-      problemas.push({
-        id: "spt-core-mismatch",
-        kind: "spt-core-mismatch",
-        severity: "error",
-        params: { core: a.join("."), server: b.join(".") },
-        paths: [rel(clientRoot, core)]
-      });
-    }
+  // --- client do SPT de outra versão ---
+  // Quem extrai o 5.0 por cima do 4.x fica com os dois clients na pasta, e o
+  // antigo é inofensivo (o BepInEx novo ignora): basta um deles ser do servidor.
+  const cores = SPT_CORE_DLLS.map((partes) => path.join(p.plugins, ...partes))
+    .map((dll) => ({ dll, versao: existe(dll) ? lerVersao(readExeProductVersion(dll))?.join(".") : undefined }))
+    .filter((c) => c.versao);
+  const doServidor = lerVersao(detectSptSemver(clientRoot, serverRoot))?.join(".");
+  if (cores.length > 0 && doServidor && !cores.some((c) => c.versao === doServidor)) {
+    problemas.push({
+      id: "spt-core-mismatch",
+      kind: "spt-core-mismatch",
+      severity: "error",
+      params: { core: cores[0].versao!, server: doServidor },
+      paths: [rel(clientRoot, cores[0].dll)]
+    });
   }
 
   return problemas;

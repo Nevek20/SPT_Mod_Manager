@@ -394,8 +394,18 @@ const CLIENT_PATCHERS_DISABLED_DIR = ["BepInEx", "patchers.disabled"];
  * "tudo" e mande remover: fazer isso quebra a instalação inteira da SPT (foi exatamente
  * o que aconteceu removendo "spt/spt-core.dll"). Se a SPT algum dia renomear esses
  * arquivos, o certo é ampliar esta lista — errar pro lado de "não mexer".
+ *
+ * Renomeou no 5.0: a pasta virou "sptushonka", e o prepatcher também mudou de nome.
+ * Sem eles aqui, o núcleo do SPT 5 aparecia como um mod qualquer na lista.
  */
-const PROTECTED_CLIENT_PLUGIN_NAMES = new Set(["spt", "spt-core.dll"]);
+const PROTECTED_CLIENT_PLUGIN_NAMES = new Set(["spt", "spt-core.dll", "sptushonka"]);
+/** O mesmo, em BepInEx/patchers: o prepatcher do SPT (4.x e 5.x). */
+const PROTECTED_CLIENT_PATCHER_NAMES = new Set(["spt-prepatch.dll", "sptushonka-prepatch.dll"]);
+/** DLL principal do client do SPT, que diz de que versão ele é: 5.x e 4.x. */
+export const SPT_CORE_DLLS = [
+  ["sptushonka", "SPTushonka.Core.dll"],
+  ["spt", "spt-core.dll"]
+];
 
 /**
  * Muitos client mods se instalam como "plugins/Mod.dll" + "plugins/Mod/" (a pasta com
@@ -441,6 +451,7 @@ function findRelatedPatcherFiles(dir: string, modId: string, manifestFiles: stri
     .readdirSync(dir, { withFileTypes: true })
     .filter((entry) => {
       const lower = entry.name.toLowerCase();
+      if (PROTECTED_CLIENT_PATCHER_NAMES.has(lower)) return false; // é do SPT, nunca de um mod
       if (fromManifest.has(lower)) return true;
       const base = lower.replace(/\.dll$/i, "");
       if (base === modBase) return true;
@@ -450,13 +461,14 @@ function findRelatedPatcherFiles(dir: string, modId: string, manifestFiles: stri
     .map((entry) => path.join(dir, entry.name));
 }
 
-function isProtectedClientEntry(name: string): boolean {
+export function isProtectedClientEntry(name: string): boolean {
   return PROTECTED_CLIENT_PLUGIN_NAMES.has(name.toLowerCase());
 }
 
 /**
  * Um caminho relativo (dentro do arquivo do mod) que cairia em cima do núcleo do client
- * da SPT — "BepInEx/plugins/spt/..." ou "BepInEx/plugins/spt-core.dll".
+ * da SPT — "BepInEx/plugins/spt/...", "BepInEx/plugins/sptushonka/..." (5.0) ou o
+ * prepatcher dela em "BepInEx/patchers".
  *
  * Alguns mods empacotam a árvore inteira da SPT junto, incluindo uma cópia (geralmente
  * mais antiga) desses arquivos. Sem essa checagem, instalar um mod desses sobrescrevia o
@@ -468,10 +480,14 @@ function isProtectedClientEntry(name: string): boolean {
  */
 export function isProtectedInstancePath(relPath: string): boolean {
   const parts = relPath.replace(/\\/g, "/").toLowerCase().split("/").filter(Boolean);
-  const pluginsAt = parts.findIndex((seg, i) => seg === "plugins" && parts[i - 1] === "bepinex");
-  if (pluginsAt === -1) return false;
-  const next = parts[pluginsAt + 1];
-  return next !== undefined && PROTECTED_CLIENT_PLUGIN_NAMES.has(next);
+  const bepinex = parts.indexOf("bepinex");
+  if (bepinex === -1) return false;
+  const [pasta, nome] = [parts[bepinex + 1], parts[bepinex + 2]];
+  if (nome === undefined) return false;
+  return (
+    (pasta === "plugins" && PROTECTED_CLIENT_PLUGIN_NAMES.has(nome)) ||
+    (pasta === "patchers" && PROTECTED_CLIENT_PATCHER_NAMES.has(nome))
+  );
 }
 
 function p(sptPath: string, parts: string[]): string {
@@ -1100,7 +1116,7 @@ const SERVER_EXE_WINDOWS = ["SPT.Server.exe", "Aki.Server.exe"];
 const SERVER_EXE_LINUX = ["SPT.Server.Linux"];
 const SERVER_EXE_CANDIDATES = [...SERVER_EXE_WINDOWS, ...SERVER_EXE_LINUX];
 /** Fonte da versão do SPT quando não há .exe (servidor nativo de Linux): os assemblies .NET têm o mesmo bloco de versão. */
-const SERVER_VERSION_DLLS = ["SPT.Server.dll", "SPTarkov.Server.dll", "SPTarkov.Server.Core.dll"];
+const SERVER_VERSION_DLLS = ["SPT.Server.Linux.dll", "SPT.Server.dll", "SPTarkov.Server.dll", "SPTarkov.Server.Core.dll"];
 const CLIENT_EXE_CANDIDATES = ["EscapeFromTarkov.exe"];
 
 function hasClientMarkers(dir: string): boolean {
