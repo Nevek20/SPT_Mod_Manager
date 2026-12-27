@@ -7,6 +7,7 @@ import { readExeProductVersion } from "./peVersion";
 import { httpFetch } from "./http";
 import { satisfaz, quaseSatisfaz } from "./semver";
 import { DEFAULT_SOURCE_KEY, getSourceByKey, type ModSource } from "./sources";
+import { lerAssembly, type AssemblyLido } from "./dotnet";
 import AdmZip from "adm-zip";
 import Seven from "node-7z";
 import { path7za } from "7zip-bin";
@@ -916,10 +917,59 @@ export function parseModMetadataFromStrings(
   return parseClientModMetadata(ascii) ?? {};
 }
 
+/** Uma faixa de versão, e não o GUID da próxima dependência. */
+const PARECE_FAIXA_RE = /^\s*[v~^<>=*\d]/i;
+
+/**
+ * Metadata lida pelo formato .NET (dotnet.ts). null quando o DLL não declara
+ * nenhuma: é um ajudante, ou está do lado errado.
+ */
+function metadataDoAssembly(a: AssemblyLido, lado: LadoDoMod): DllModMetadata | null {
+  const s = a.servidor;
+  if (s) {
+    const dependencies: ModDependency[] = [];
+    const pares = s.ModDependencies ?? []; // guid, faixa, guid, faixa...
+    for (let i = 0; i < pares.length; i++) {
+      const temFaixa = PARECE_FAIXA_RE.test(pares[i + 1] ?? "");
+      dependencies.push({ guid: pares[i], constraint: temFaixa ? pares[i + 1] : "*" });
+      if (temFaixa) i++;
+    }
+    return {
+      guid: s.ModGuid?.[0],
+      name: s.Name?.[0],
+      author: s.Author?.[0],
+      version: s.Version?.[0],
+      sptVersion: s.SptVersion?.[0],
+      dependencies: dependencies.length > 0 ? dependencies : undefined,
+      incompatibilities: s.Incompatibilities
+    };
+  }
+  if (lado === "server" || a.plugins.length === 0) return null;
+  const { guid, name, version } = a.plugins[0];
+  const obrigatorias = a.dependencias.filter((d) => !d.opcional).map(({ guid, constraint }) => ({ guid, constraint }));
+  const opcionais = a.dependencias.filter((d) => d.opcional).map((d) => d.guid);
+  return {
+    guid,
+    name,
+    version,
+    dependencies: obrigatorias.length > 0 ? obrigatorias : undefined,
+    optionalDependencies: opcionais.length > 0 ? opcionais : undefined
+  };
+}
+
 export function readDllModMetadata(dllPath: string, lado: LadoDoMod = "auto"): DllModMetadata {
   try {
     const buffer = fs.readFileSync(dllPath);
     if (buffer.length < 2 || buffer[0] !== 0x4d || buffer[1] !== 0x5a) return {}; // não é PE ("MZ")
+
+    // Primeiro o leitor exato. Se o assembly é legível e não declara nada, o de
+    // client por texto só acharia os atributos genéricos de qualquer DLL (foi
+    // assim que o SAIN.Preset.Shared virou "mod"): sobra tentar o bloco com
+    // rótulos do servidor, que não se confunde com outra coisa.
+    const lido = lerAssembly(buffer);
+    if (lido) return metadataDoAssembly(lido, lado) ?? parseServerModMetadata(extractUtf16Strings(buffer)) ?? {};
+
+    // Ilegível como .NET (ofuscado, cortado): o leitor por texto de antes.
     const meta = parseModMetadataFromStrings(extractUtf16Strings(buffer), extractAsciiStrings(buffer), lado);
 
     // BepInDependency é atributo do BepInEx, então só faz sentido no client — e
@@ -939,7 +989,7 @@ export function readDllModMetadata(dllPath: string, lado: LadoDoMod = "auto"): D
 
 const MODGUID_UTF16 = Buffer.from("ModGuid", "utf16le");
 
-function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): {
+interface MetadataDoMod {
   version?: string;
   author?: string;
   guid?: string;
@@ -948,17 +998,40 @@ function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): {
   /** GUIDs exigidos, lidos do DLL. Sobe até o ModInfo pra que a interface saiba
    *  QUEM depende de uma lib sem ter que reler os DLLs a cada pergunta. */
   requiresGuids?: string[];
-} {
+}
+
+function resumoDoDll(meta: DllModMetadata): MetadataDoMod {
+  return {
+    version: meta.version,
+    author: meta.author,
+    guid: meta.guid,
+    declaredName: meta.name,
+    sptVersion: meta.sptVersion,
+    // Só as obrigatórias: dependência opcional não justifica dizer que o
+    // mod "usa" a lib, e viraria ruído na explicação.
+    requiresGuids: meta.dependencies?.map((d) => d.guid)
+  };
+}
+
+/**
+ * Biblioteca que um mod de client traz do lado (o Tyfon.UIFixes.Net.dll do UI
+ * Fixes) não declara mod nenhum: sobra a versão do próprio arquivo. 1.0.0 é o que
+ * o C# põe sozinho quando o autor não escreve nada, e viraria atualização falsa.
+ */
+function metadataDeBiblioteca(dll: string, lado: LadoDoMod): MetadataDoMod {
+  const versao = lado === "server" ? undefined : lerAssembly(fs.readFileSync(dll))?.versao;
+  return versao && versao !== "1.0.0" && versao !== "0.0.0" ? { version: versao } : {};
+}
+
+function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): MetadataDoMod {
   try {
     if (!fs.existsSync(modPath)) return {};
 
     // Client mod pode ser uma .dll solta, sem pasta própria.
     if (!fs.statSync(modPath).isDirectory()) {
-      if (modPath.toLowerCase().endsWith(".dll")) {
-        const meta = readDllModMetadata(modPath, lado);
-        return { version: meta.version, author: meta.author, guid: meta.guid, declaredName: meta.name, sptVersion: meta.sptVersion };
-      }
-      return {};
+      if (!modPath.toLowerCase().endsWith(".dll")) return {};
+      const meta = readDllModMetadata(modPath, lado);
+      return meta.guid || meta.version ? resumoDoDll(meta) : metadataDeBiblioteca(modPath, lado);
     }
 
     // SPT 3.x: package.json continua valendo quando existe.
@@ -971,38 +1044,34 @@ function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): {
       }
     }
 
-    // SPT 4.0: metadados dentro da DLL. Primeiro os DLLs que declaram metadata
-    // de verdade (BepInPlugin no client, o rótulo ModGuid no servidor): numa
+    // SPT 4 em diante: metadados dentro da DLL. Primeiro os DLLs que declaram
+    // metadata de verdade (BepInPlugin no client, ModGuid no servidor): numa
     // pasta com ajudantes, o primeiro DLL em ordem alfabética podia ser um deles,
     // e os atributos genéricos dele viravam GUID e versão do mod (o client do
     // SAIN aparecia como "SAIN.Preset.Shared 4.5.1.0" em vez de me.sol.sain 4.5.1).
-    const dlls = findFilesRecursive(modPath, ".dll");
-    const comMetadata = (dll: string) => {
+    // Entre esses, o que tem o nome da pasta: "7Bpencil.WeaponCamoAndStickers"
+    // traz três plugins, e o primeiro no alfabeto é um secundário.
+    const nomeDaPasta = path.basename(modPath).toLowerCase();
+    const prioridade = (dll: string): number => {
+      if (path.basename(dll).slice(0, -4).toLowerCase() === nomeDaPasta) return 0;
       try {
         const b = fs.readFileSync(dll);
-        return b.includes("BepInPlugin") || b.includes(MODGUID_UTF16);
+        return b.includes("BepInPlugin") || b.includes("get_ModGuid") || b.includes(MODGUID_UTF16) ? 1 : 2;
       } catch {
-        return false;
+        return 2;
       }
     };
-    const marcados = dlls.map((d) => ({ d, real: comMetadata(d) }));
-    const ordenados = [...marcados.filter((x) => x.real), ...marcados.filter((x) => !x.real)].map((x) => x.d);
-    for (const dll of ordenados) {
+    const ordenados = findFilesRecursive(modPath, ".dll")
+      .map((dll) => ({ dll, ordem: prioridade(dll) }))
+      .sort((a, b) => a.ordem - b.ordem);
+    for (const { dll } of ordenados) {
       const meta = readDllModMetadata(dll, lado);
       if (meta.version || meta.guid) {
-        return {
-          version: meta.version,
-          author: meta.author,
-          guid: meta.guid,
-          declaredName: meta.name,
-          sptVersion: meta.sptVersion,
-          // Só as obrigatórias: dependência opcional não justifica dizer que o
-          // mod "usa" a lib, e viraria ruído na explicação.
-          requiresGuids: meta.dependencies?.map((d) => d.guid)
-        };
+        return resumoDoDll(meta);
       }
     }
-    return {};
+    const [primeiro] = ordenados;
+    return primeiro && (primeiro.ordem === 0 || ordenados.length === 1) ? metadataDeBiblioteca(primeiro.dll, lado) : {};
   } catch {
     return {};
   }
