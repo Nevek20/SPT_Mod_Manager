@@ -1,3 +1,5 @@
+import type { WindowLayout } from "./windowLayout";
+
 export type ModType = "server" | "client" | "hybrid" | "unknown";
 
 /**
@@ -65,6 +67,7 @@ export interface InstanceConfig {
   maxDownloads: number; // downloads simultâneos na fila (1 a 3)
   hardwareAcceleration: boolean; // false = desenha sem a placa de vídeo (janela preta, ver main.ts)
   gpuAutoDisabled: boolean; // o app desligou sozinho depois de a placa de vídeo travar; avisa uma vez
+  windowLayout: WindowLayout | null; // tamanho normal + fullscreen/maximizado da última sessão
 }
 
 export interface RegistryEntry {

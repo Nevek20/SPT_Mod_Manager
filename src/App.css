@@ -2637,8 +2637,133 @@ button {
   font-weight: 600;
 }
 
-.profile-delete {
+.profile-delete,
+.profile-copy-menu {
   max-width: 180px;
+}
+
+.waiting-panel {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+}
+
+.waiting-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.waiting-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.waiting-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+
+.waiting-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.waiting-name {
+  font-weight: 600;
+}
+
+.waiting-status,
+.waiting-checked {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.waiting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.transfer-modal {
+  max-width: 640px;
+  max-height: 80vh;
+  overflow: auto;
+}
+
+.transfer-preview-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.transfer-preview-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.transfer-action {
+  color: var(--text-faint);
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.port-pick-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.port-pick-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+}
+
+.port-pick-name {
+  font-weight: 600;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.port-pick-best {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-strong);
+}
+
+.port-pick-meta {
+  font-size: 12px;
+  color: var(--text-faint);
 }
 
 /* --- Temas: grade com amostra, cor de destaque --- */

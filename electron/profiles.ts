@@ -286,6 +286,15 @@ export function listProfiles(clientRoot: string, serverRoot: string): { active: 
 }
 
 /**
+ * Активный профиль как в файле (без фото диска). Нет файла — снимок текущего
+ * диска как Default, как при первом запуске.
+ */
+export function storedActiveProfile(clientRoot: string, serverRoot: string): ModProfile {
+  const dados = lerArquivo(clientRoot, serverRoot);
+  return dados.profiles.find((p) => p.id === dados.active) ?? dados.profiles[0];
+}
+
+/**
  * Perfil novo a partir do estado atual, e ele passa a ser o ativo. Como é cópia
  * do que já está aplicado, nada no disco muda: a pessoa cria e segue mexendo.
  */

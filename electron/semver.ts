@@ -22,6 +22,20 @@ export function lerVersao(texto: string | undefined): Tripla | null {
   return [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)];
 }
 
+/** Одна линейка SPT: 3.11.4 и 3.11.5 — да; 3.11 и 4.0 — нет. */
+export function mesmoMajorMinor(a: string | undefined, b: string | undefined): boolean {
+  const x = lerVersao(a);
+  const y = lerVersao(b);
+  return !!x && !!y && x[0] === y[0] && x[1] === y[1];
+}
+
+/** Constraint каталога для той же линейки, что фильтр Browse «minor». */
+export function faixaMesmoMinor(versao: string): string {
+  const v = lerVersao(versao);
+  if (!v) return versao.trim();
+  return `~${v[0]}.${v[1]}.0`;
+}
+
 function comparar(a: Tripla, b: Tripla): number {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
   return 0;
